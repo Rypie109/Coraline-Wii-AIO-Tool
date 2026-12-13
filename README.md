@@ -26,6 +26,14 @@ an `IDAUSR` folder of your own.
 
 `tools/dev/` holds the throwaway survey scripts used while working out the formats.
 
+## License and notices
+
+- The code and documentation in this repository are released under the [MIT License](LICENSE).
+- `viewer/lib/three/` is [three.js](https://threejs.org), MIT-licensed by its authors (see its `LICENSE`).
+- This is an unofficial fan project. It is not affiliated with or endorsed by the game's developer,
+  publisher or licensors. The game, its characters, art, audio and text belong to their respective
+  owners; none of it is included here, and you need your own copy of the game to use these tools.
+
 ## What's where
 
 | Folder | Contents |
