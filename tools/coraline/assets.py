@@ -186,10 +186,12 @@ class BoneArray:
             p = u8(b, o + 40)
             self.bones.append(Bone(f32s(b, o, 4), f32s(b, o + 16, 3), f32s(b, o + 28, 3),
                                    None if p == 255 else p, u16(b, o + 42)))
-        self.markers = []
+        self.markers = []                   # (local rotation, local position, bone index)
+        self.marker_types = []              # SkelMarker type (SkelMarker_GetSkelMarker: 39/40 hand props, ...)
         for m in range(nm):
             o = 12 + 44 * n0 + 32 * m
             self.markers.append((f32s(b, o, 4), f32s(b, o + 16, 3), u8(b, o + 28)))
+            self.marker_types.append(u8(b, o + 29))
 
     def world_matrices(self):
         """Row-vector world matrices of the stored pose: local = S x Mtx_QV(q, t), world = local x parent."""

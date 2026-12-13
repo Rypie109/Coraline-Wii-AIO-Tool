@@ -195,6 +195,8 @@ The viewer (`viewer/`, three.js r187 bundled, works offline) has five tabs:
   - plays the voice lines at their trigger times with paged subtitles in the chosen language.
 
   Coraline's outfit can be switched. You can scrub, pause, change speed, or drag to leave the scene camera. A link like `index.html#l_d2ow/gravyintro_d2ow` opens a scene directly.
+
+  Cutscenes draw the level's sky dome and its fog, as the game does (*Sky and fog* turns them on in free flight too). Props a script pins to a character (`person:attachobject`, such as Mr Bobinsky's beet vine) ride on that character's skeleton marker. *Characters* shows each story character once, at the spawn point the level's scripts use most, and crowds (rats, spiders, mice) at all of theirs; *All spawn points* shows every spawn point.
 - **Characters.** Clip list, timeline, speed and a skeleton overlay.
 - **Audio.** Every sound, filterable by kind and language, with subtitles.
 - **Video.** Plays the AVIs in sync with their soundtrack.

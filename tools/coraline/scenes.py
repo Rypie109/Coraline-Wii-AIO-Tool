@@ -78,6 +78,19 @@ def field_table(comp, name):
 #   * a Sound component (0xF88EC384) plays its FMOD event.
 
 ANIMATOR, MSG_SCRIPT, SOUND = 0x60BF9208, 0x99194C8E, 0xF88EC384
+# animator: the message it sends its own object when a play ends (AnimatorComponent::Update); 'destroy'
+# removes a one-shot prop
+F_ANIM_ENDMSG = 0x8C1D1043
+DESTROY = crc('destroy')
+# AiCreateComponent (an NPC spawn point): the AI's name and the script it runs when the NPC is created
+AI_CREATE, F_AI_NAME, F_AI_CREATECB = 0x59593722, 0x992FC97A, 0x7A34B65C
+# person:attachobject(marker, object) pins a copy of a level object to a skeleton marker
+# (PersonSim::DAttachObject -> SkelMarker_GetSkelMarker): marker name hash -> marker type, from the
+# executable's 22-entry table
+MARKER_TYPES = {0x13cd95fd: 33, 0xe9c2a89e: 34, 0x8372886c: 35, 0xd3ae71bc: 36, 0x29a14cdf: 37, 0x43116c2d: 38,
+                0x895e4245: 39, 0x73517f26: 40, 0x19e15fd4: 41, 0xdb5c44c2: 65, 0x215379a1: 66, 0xfafc5fc6: 97,
+                0x00f362a5: 98, 0x8ebd12cb: 129, 0x1e020f5a: 130, 0xe40d3239: 131, 0x92c6c5df: 132,
+                0x68c9f8bc: 133, 0x19a9767e: 134, 0xb6611db0: 135, 0x4c6e20d3: 136, 0x363bd6d8: 137}
 F_STARTMSG, F_MESSAGE, F_FUNCTION = 0x8541406C, crc('message'), crc('function')
 F_TIME, F_SETFIRST, F_FIRSTTIME, F_FLAGS = crc('time'), 0xD14D703E, 0x84A5DA07, 16
 F_ISLOOP, F_PLAYTO_BIT, F_BIT2 = crc('isloop'), 0x6E023A40, 0xC4081B46
@@ -98,8 +111,9 @@ def script_actions(script_blobs):
     (later scripts override earlier ones, like the VM's global table)."""
     from .dscript import Script, Namer
     from .dsdecomp import decompile_script
-    W, OBJ, MSG, TIMER, TRANS, OBJMSG = (f'{crc(n):08x}' for n in ('world', 'obj', 'message', 'createtimer',
-                                                                    'dotransition', 'objmessage'))
+    W, OBJ, MSG, TIMER, TRANS, OBJMSG, ATTACH = (f'{crc(n):08x}' for n in ('world', 'obj', 'message', 'createtimer',
+                                                                            'dotransition', 'objmessage', 'attachobject'))
+    re_attach = re.compile(rf'\.f_{ATTACH}\(r\d+, {_H}, {_H}\)')
     # world.obj(key).message(msg) and world.objmessage(key, msg) (DWorld::ObjMessage) send the same message
     re_send = re.compile(rf'g_{W}\.f_{OBJ}\(g_{W}, {_H}\)\.f_{MSG}\(r\d+, {_H}|g_{W}\.f_{OBJMSG}\(g_{W}, {_H}, {_H}')
     re_timer = re.compile(rf'g_{TIMER}\({_H}, ([\d.]+)')
@@ -123,6 +137,8 @@ def script_actions(script_blobs):
                 obj, msg = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
                 if ('send', _hv(obj), _hv(msg)) not in cur:
                     cur.append(('send', _hv(obj), _hv(msg)))
+            for m in re_attach.finditer(line):
+                cur.append(('attach', _hv(m.group(1)), _hv(m.group(2))))
             m = re_timer.search(line)
             if m: cur.append(('timer', _hv(m.group(1)), float(m.group(2))))
             m = re_trans.search(line)
@@ -307,7 +323,7 @@ class SceneExtractor:
                 for tt, flags, w in anim.notetrack.notes():
                     if flags & 0x200 and len(w) > 7 and w[7]:
                         push(item['start'] + max(0.0, (tt - s) / TICKS_PER_SEC), 'call', w[7], 0)
-        objs, sounds, unresolved, seen = [], [], set(), set()
+        objs, sounds, unresolved, seen, hides = [], [], set(), set(), []
         while queue:
             t, _, kind, args = heapq.heappop(queue)
             if kind == 'call':
@@ -318,7 +334,7 @@ class SceneExtractor:
                 for act in self.scripts[fn]:
                     if act[0] == 'send': push(t, 'send', act[1], act[2], depth + 1)
                     elif act[0] == 'timer': push(t + act[2], 'call', act[1], depth + 1)
-                    else: push(t, 'call', act[1], depth + 1)
+                    elif act[0] == 'call': push(t, 'call', act[1], depth + 1)
                 continue
             key, msg, depth = args
             if (key, msg, t) in seen: continue
@@ -336,6 +352,8 @@ class SceneExtractor:
                         redirected, target = key, min(cands, key=lambda c: c[0])[1]
             if target is None:
                 unresolved.add(f'obj {key:08x}'); continue
+            if msg == DESTROY and key in self.insts:      # the named object itself, never a twin
+                hides.append({'time': t, 'object': f'{key:08x}'})
             for ctype, d in self.components(target):
                 if ctype == MSG_SCRIPT and u(d, F_MESSAGE) == msg and u(d, F_FUNCTION):
                     push(t, 'call', u(d, F_FUNCTION), depth + 1)
@@ -349,6 +367,9 @@ class SceneExtractor:
                     if u(d, F_SETFIRST): ev['from'] = round(fl(d, F_FIRSTTIME), 4)
                     if redirected: ev['redirectedFrom'] = f'{redirected:08x}'
                     objs.append(ev)
+                    if ev['mode'] == 'playto' and u(d, F_ANIM_ENDMSG):
+                        span = abs(ev['to'] - ev.get('from', 0.0)) * ev['trackSeconds']
+                        push(t + span, 'send', target.key, u(d, F_ANIM_ENDMSG), depth + 1)
                     # notes inside the played segment [AnimCtrl2::NoteTrackCB]: word 5 sound,
                     # word 7 script function (flag 0x200), word 8 message to the object itself
                     nt = self.note_tracks(target)
@@ -368,7 +389,7 @@ class SceneExtractor:
                     ev = u(d, F_SOUNDNAME)
                     sounds.append({'time': t, 'object': f'{target.key:08x}', 'event': f'{ev:08x}',
                                    'samples': self.sound_events.get(ev, [])})
-        return objs, sounds, sorted(unresolved)
+        return objs, sounds, sorted(unresolved), hides
 
     def float_track(self, key):
         if not key:
@@ -402,12 +423,12 @@ class SceneExtractor:
         cams_ri = self.cameras_of(ri)
         cams = [self.camera(c) for c in cams_ri]
         cams = [c for c in cams if c]
-        objs, sounds, unresolved = self.level_events(ri, comps, [(a, a.pop('_anims')) for a in actors], cams_ri)
+        objs, sounds, unresolved, hides = self.level_events(ri, comps, [(a, a.pop('_anims')) for a in actors], cams_ri)
         dur = max([a['duration'] for a in actors] + [c['duration'] for c in cams] + [0.5])
         names = sorted({c['name'].rsplit('_', 2)[0] for a in actors for c in a['clips'] if c['name']})
         return {'id': f'{ri.key:08x}', 'name': (names[0] if names else f'scene_{ri.key:08x}'),
                 'position': [round(x, 4) for x in self.world(ri)[0]], 'duration': round(dur, 3),
-                'actors': actors, 'cameras': cams, 'objects': objs, 'sounds': sounds,
+                'actors': actors, 'cameras': cams, 'objects': objs, 'sounds': sounds, 'hides': hides,
                 'unresolvedEvents': unresolved}
 
     def actor(self, comp):
@@ -448,10 +469,36 @@ class SceneExtractor:
         toggles = [round(t, 4) for t, f in notes if f & NOTE_RENDER]
         first = next((a for a in anims if a is not None), None)
         character = self.char_for_anim(first, comp['label'], is_player) if first is not None else None
+        attach = [] if is_player else self.attachments(self.ai_createcb().get(actor_id))
         return {'label': comp['label'], 'actor': 'player' if is_player else f'{actor_id:08x}', 'character': character,
+                'attachments': attach,
                 'start': [round(x, 5) for x in pos], 'rotation': [round(x, 6) for x in rot], 'clips': clips,
                 'voice': voice, 'hiddenAtStart': hidden, 'renderToggles': toggles, 'duration': round(t0, 4),
                 '_anims': pairs}
+
+    def ai_createcb(self):
+        """AI name -> create-callback function hash, from every spawn point of the level."""
+        if getattr(self, '_ai_cb', None) is None:
+            self._ai_cb = {}
+            for ri in self.insts.values():
+                for ctype, d in self.components(ri):
+                    if ctype == AI_CREATE and F_AI_NAME in d and F_AI_CREATECB in d:
+                        name, cb = (struct.unpack_from('>I', d[f])[0] for f in (F_AI_NAME, F_AI_CREATECB))
+                        if name and cb:
+                            self._ai_cb.setdefault(name, cb)
+        return self._ai_cb
+
+    def attachments(self, fn, depth=0):
+        """[{object, marker, markerType}] that a script function (and the functions it calls) attaches."""
+        out = []
+        if not fn or depth > 3:
+            return out
+        for act in self.scripts.get(fn, []):
+            if act[0] == 'attach' and act[2] in self.insts:
+                out.append({'object': f'{act[2]:08x}', 'marker': f'{act[1]:08x}', 'markerType': MARKER_TYPES.get(act[1])})
+            elif act[0] == 'call':
+                out += self.attachments(act[1], depth + 1)
+        return out
 
     def camera(self, ri):
         c = ri.entry(5)

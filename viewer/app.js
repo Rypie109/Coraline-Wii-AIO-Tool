@@ -22,6 +22,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x1d2230);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.05, 4000);
+const skyScene = new THREE.Scene();              // the level's sky dome, rendered behind the level
 camera.position.set(4, 3, 6);
 const hemi = new THREE.HemisphereLight(0xffffff, 0x3a3428, 2.2);
 const sun = new THREE.DirectionalLight(0xffffff, 2.0);
@@ -119,7 +120,7 @@ const S = {
   levelDoc: null, levelAudio: null, placed: null, collision: null, objActions: [], cut: null, lang: 'eng',
   audioFolder: null, audioIndex: [], videoRec: null, outfit: 'character_player', objByKey: null, globalAudio: null,
   opts: { vcol: true, textures: true, wire: false, gameplay: true, unplaced: false, skeleton: false,
-          characters: true, allspawns: false, ambient: true, alltracks: false, collision: false, cutcam: true, subtitles: true },
+          characters: true, allspawns: false, skyfree: false, loadedonly: false, ambient: true, alltracks: false, collision: false, cutcam: true, subtitles: true },
 };
 
 // ------------------------------------------------------------------ loading
@@ -153,6 +154,7 @@ function clearScene() {
   stopCutscene();
   if (S.root) { scene.remove(S.root); if (S.kind === 'level') disposeTree(S.root); }   // characters share cached GPU data
   for (const k of ['skelHelper', 'grid', 'pickBox', 'placed', 'collision']) if (S[k]) { scene.remove(S[k]); S[k] = null; }
+  if (S.sky) { skyScene.remove(S.sky); S.sky = null; }
   S.root = null; S.kind = null; S.mixer = null; S.action = null; S.clips = []; S.clip = null; S.picked = null;
   S.levelDoc = null; S.objActions = [];
   $('info').style.display = 'none'; $('timeline').style.display = 'none'; $('stats').textContent = '';
@@ -220,6 +222,22 @@ function instantiate(ch) {
   return { group, obj, mixer: new THREE.AnimationMixer(obj) };
 }
 
+// person:attachobject(marker, object): a copy of a level object pinned to one of the character's skeleton
+// markers (exported as 'marker<n>' nodes under their bone, extras.markerType), e.g. Mr Bobinsky's vine
+function attachProps(inst, attachments) {
+  for (const at of attachments || []) {
+    const src = S.nodeByKey && S.nodeByKey.get(at.object);
+    let marker = null;
+    inst.obj.traverse((o) => { if (!marker && o.userData && o.userData.markerType === at.markerType) marker = o; });
+    if (!src || !marker) continue;
+    const prop = src.clone(true);
+    prop.position.set(0, 0, 0); prop.quaternion.identity(); prop.scale.set(1, 1, 1);
+    prop.visible = true; prop.traverse((o) => { o.visible = true; });
+    prop.userData = { ...prop.userData, attachedProp: true };
+    marker.add(prop);
+  }
+}
+
 function idleClip(clips) {
   return clips.find((a) => /^idle/i.test(a.name)) || clips.find((a) => /idle/i.test(a.name)) || clips.find((a) => /talk|walk/i.test(a.name)) || clips[0];
 }
@@ -239,6 +257,7 @@ async function openLevel(rec) {
   S.root = gltf.scene; S.kind = 'level';
   prepareMaterials(S.root); applyMaterialOptions(); applyGroupVisibility();
   scene.add(S.root);
+  loadSky(rec);
   scene.background = new THREE.Color(0x10131a);
   orbit.enabled = false; fly.enabled = true;
   S.mixer = new THREE.AnimationMixer(S.root);
@@ -270,6 +289,8 @@ function applyObjectAnims() {
   }
 }
 
+window.viewerState = S;                          // for debugging from the browser console
+
 async function spawnPlaced() {
   if (S.placed) { scene.remove(S.placed); S.placed = null; }
   if (!S.opts.characters || !S.levelDoc || S.kind !== 'level') return;
@@ -284,12 +305,14 @@ async function spawnPlaced() {
     const ch = await loadCharacter(p.character).catch(() => null);
     if (!ch || S.placed !== group || S.rec !== level) return;
     const inst = instantiate(ch);
+    attachProps(inst, p.attachments);
     inst.group.position.fromArray(p.position); inst.group.quaternion.fromArray(p.rotation);
     inst.group.userData = { key: p.key, kind: 'character', type: 'placed', archetype: p.character };
     inst.group.name = p.name || p.character;
     const idle = idleClip(ch.clips);
     if (idle) { const a = inst.mixer.clipAction(idle); a.time = Math.random() * idle.duration; a.play(); }
     group.userData.mixers = (group.userData.mixers || []).concat(inst.mixer);
+    if (S.cut) inst.group.visible = !S.cut.actorChars.has(p.character);    // loaded after a scene started
     group.add(inst.group);
   }
   applyMaterialOptions();
@@ -334,6 +357,41 @@ function applyGroupVisibility() {
   if (!S.root || S.kind !== 'level') return;
   const gp = S.root.getObjectByName('gameplay_objects'); if (gp) gp.visible = S.opts.gameplay;
   const up = S.root.getObjectByName('unplaced_objects'); if (up) up.visible = S.opts.unplaced;
+  // "Only streamed objects": hides map objects that no map cell of this level streams in (extras.cellListed
+  // false). Static objects (terrain) also have that flag, so this is a debugging aid, off by default.
+  const hideUnloaded = S.opts.loadedonly;
+  const world = S.root.getObjectByName('world');
+  if (world) for (const n of world.children) if (n.userData && n.userData.cellListed === false) n.visible = !hideUnloaded;
+  if (S.sky) S.sky.visible = !!S.cut || S.opts.skyfree;
+}
+
+// Fog as the game sets it (FogZoneComponent): the zone the camera is in, else the engine default. With the
+// sky, in cutscenes, and in free flight when "Sky and fog" is on.
+const levelFog = new THREE.Fog(0x000000, 10, 400);
+function applyFog() {
+  const on = (!!S.cut || S.opts.skyfree) && S.levelDoc && S.levelDoc.fog;
+  if (!on) { if (scene.fog) scene.fog = null; return; }
+  const p = camera.position, f = S.levelDoc.fog;
+  const z = (f.zones || []).find((z) => p.x >= z.min[0] && p.x <= z.max[0] && p.y >= z.min[1] && p.y <= z.max[1] && p.z >= z.min[2] && p.z <= z.max[2]) || f.default;
+  levelFog.color.setRGB(z.color[0], z.color[1], z.color[2], THREE.SRGBColorSpace);
+  levelFog.near = Math.max(0, z.start); levelFog.far = Math.max(levelFog.near + 1, z.end);
+  if (scene.fog !== levelFog) scene.fog = levelFog;
+}
+
+// The game's sky (Skydome): a mesh drawn around the camera behind everything, without depth. Shown in
+// cutscenes, and in free flight when "Sky and fog" is on.
+async function loadSky(rec) {
+  if (!rec.sky) return;
+  const g = await loadGLB(DATA + rec.sky.file).catch(() => null);
+  if (!g || S.rec !== rec) return;
+  S.sky = g.scene; S.sky.name = 'sky';
+  prepareMaterials(S.sky);
+  S.sky.traverse((o) => {                       // drawn in its own pass before the level (see the render loop)
+    o.frustumCulled = false;
+    if (o.isMesh) for (const m of [].concat(o.material)) { m.depthTest = false; m.depthWrite = false; m.side = THREE.DoubleSide; m.fog = false; }
+  });
+  skyScene.add(S.sky);
+  applyGroupVisibility();
 }
 
 const raycaster = new THREE.Raycaster();
@@ -403,6 +461,7 @@ async function playCutscene(sc) {
     const ch = cid ? await loadCharacter(cid).catch(() => null) : null;
     if (!ch) continue;
     const inst = instantiate(ch);
+    attachProps(inst, a.attachments);
     inst.group.position.fromArray(a.start); inst.group.quaternion.fromArray(a.rotation);
     const seq = a.clips.map((c) => ({ ...c, clip: ch.byKey.get(c.key) || ch.clips.find((x) => x.name === c.name) }));
     cut.actors.push({ rec: a, ...inst, seq, current: null });
@@ -421,9 +480,12 @@ async function playCutscene(sc) {
   // level objects the scene moves (doors, props): grouped per object, in time order
   // objects the scene's scripts move: they leave ambient control while the scene runs
   cut.objects = objectGroups(sc.objects);
+  // objects the scene removes ('destroy': picked beets, a vine once it has grown)
+  cut.hides = (sc.hides || []).map((h) => ({ time: h.time, node: S.nodeByKey && S.nodeByKey.get(h.object) })).filter((h) => h.node);
   cut.actorChars = new Set(sc.actors.map((a) => a.character));
   progress(null);
   S.cut = cut;
+  applyGroupVisibility();
   scene.add(cut.group);
   setPlacedForScene(cut);
   applyMaterialOptions();
@@ -524,7 +586,9 @@ function stopCutscene() {
   for (const v of cut.voice) if (v.audio) v.audio.pause();
   scene.remove(cut.group);
   for (const { targets } of (cut.objects || new Map()).values()) for (const x of targets) x.action.stop();
+  for (const h of cut.hides || []) h.node.visible = true;
   S.cut = null;
+  applyGroupVisibility();
   setPlacedForScene(null);
   applyObjectAnims();
   $('subs').style.display = 'none';
@@ -557,6 +621,7 @@ function poseCutscene() {
     a.group.visible = vis;
   }
   if (cut.objects && cut.objects.size) poseObjects(cut, t);
+  for (const h of cut.hides) h.node.visible = t < h.time;
   if (S.opts.cutcam && cut.cams.length) applyCutCamera(t + cut.camStart);
   // subtitles
   const sub = $('subs');
@@ -1231,6 +1296,7 @@ function buildToolbar() {
       toggle('Wireframe', 'wire', () => applyMaterialOptions()), toggle('Gameplay objects', 'gameplay', applyGroupVisibility),
       toggle('Unplaced', 'unplaced', applyGroupVisibility), toggle('Characters', 'characters', spawnPlaced),
       toggle('All spawn points', 'allspawns', spawnPlaced),
+      toggle('Sky and fog', 'skyfree', applyGroupVisibility), toggle('Only streamed objects', 'loadedonly', applyGroupVisibility),
       toggle('Ambient motion', 'ambient', applyObjectAnims), toggle('Collision', 'collision', toggleCollision),
       toggle('All object tracks (debug)', 'alltracks', applyObjectAnims));
     const g2 = el('div', 'grp'); const b = el('button', null, 'Reset view'); b.onclick = () => { if (S.cut) S.opts.cutcam = false; stopWalk(); frameLevel(); buildToolbar(); }; g2.append(b);
@@ -1394,7 +1460,19 @@ function tick() {
   }
   if (S.placed && S.placed.visible) for (const m of S.placed.userData.mixers || []) m.update(dt);
   if (S.pickBox) S.pickBox.update();
-  if ($('c').style.display !== 'none') renderer.render(scene, camera);
+  if (S.kind === 'level') applyFog();
+  if ($('c').style.display !== 'none') {
+    if (S.sky && S.sky.visible) {               // the sky first, centred on the camera, then the level over it
+      S.sky.position.copy(camera.position);
+      S.sky.scale.setScalar(Math.min(1, camera.far * 0.45 / 1250));
+      renderer.autoClear = false; renderer.clear();
+      renderer.render(skyScene, camera);
+      renderer.clearDepth();
+      const bg = scene.background; scene.background = null;
+      renderer.render(scene, camera);
+      scene.background = bg; renderer.autoClear = true;
+    } else renderer.render(scene, camera);
+  }
 }
 
 // ------------------------------------------------------------------ launcher (coraline_app.py) conversion status

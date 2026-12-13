@@ -257,7 +257,9 @@ def add_skeleton(g: GLTF, skel: BoneArray, bone_names, root_name='skeleton'):
     # markers (attachment points) as empty child nodes
     for mi, (q, p, parent) in enumerate(skel.markers):
         if parent < len(nodes):
-            mn = g.node(name=f'marker{mi}', translation=p, rotation=gltf_quat(_qnorm(q)), extras={'marker': mi})
+            mt = skel.marker_types[mi] if mi < len(getattr(skel, 'marker_types', [])) else None
+            mn = g.node(name=f'marker{mi}', translation=p, rotation=gltf_quat(_qnorm(q)),
+                        extras={'marker': mi, 'markerType': mt})
             g.add_child(nodes[parent], mn)
     return root, nodes
 

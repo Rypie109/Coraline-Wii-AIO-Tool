@@ -40,6 +40,8 @@ LEVEL_TITLES = {'l_titl': 'Title screen', 'l_cred': 'Credits', 'l_d1ow': 'Day 1,
                 'l_d3dw': 'Day 3, Dream World', 'l_d4ow': 'Day 4, Other World', 'l_d4nw': 'Day 4, Normal World',
                 'l_d4dw': 'Day 4, Dream World'}
 PLAYER_SKELETON = 0x68731fef
+FOG_ZONE = 0x2615AF68                       # FogZoneComponent
+FOG_DEFAULT = {'color': [0.0941, 0.0784, 0.0863], 'start': 10.0, 'end': 400.0}   # SetPersonSimDefaults (@20851..5)
 # characters that appear in numbers (spawn points of these are all shown; other characters show once)
 CROWD_CHARACTERS = {'character_rat', 'character_mouse', 'character_spider', 'character_dogbat', 'character_snapdragon',
                     'character_porcupine', 'character_valdo', 'character_dog', 'character_dog_02', 'character_dog_sit',
@@ -112,6 +114,75 @@ def convert_textures_folder(files, out, folder):
 
 
 # ============================================================================ levels
+
+def cell_listed_objects(files, level, grid_keys):
+    """Grid object keys that some map cell of the Wii build loads (its permanent list or one of its view
+    lists; _s table 0, FORMATS.md 3.11). The levels share the house's map, and objects no cell lists are
+    never shown in that level (Day 2 Normal World lists 517 of its 2,207). None if there is no cell table."""
+    from coraline.vaps import HashCompact
+    p = os.path.join(files, level, f'{level}_s.wii')
+    if not os.path.exists(p):
+        return None
+    s = open(p, 'rb').read()
+    try:
+        hc = HashCompact(s, 0)
+    except Exception:
+        return None
+    idx = set()
+    for k, off, size in hc.elems:
+        c = s[off:off + size]
+        if len(c) < 0x70:
+            continue
+        pn, po = struct.unpack_from('>H', c, 0x66)[0], struct.unpack_from('>I', c, 0x68)[0]
+        if po + 2 * pn <= len(c):
+            idx |= set(struct.unpack_from(f'>{pn}H', c, po))
+        for v in range(c[3]):
+            vo = struct.unpack_from('>I', c, 0x6C + 4 * v)[0]
+            if vo + 2 > len(c):
+                continue
+            n = struct.unpack_from('>H', c, vo)[0]
+            if vo + 2 + 2 * n <= len(c):
+                idx |= set(struct.unpack_from(f'>{n}H', c, vo + 2))
+    if not idx:
+        return None
+    return {grid_keys[i] for i in idx if i < len(grid_keys)}
+
+
+def level_sky(files, L, level):
+    """The level's sky dome mesh (Skydome: drawn around the camera behind everything): the first
+    world:changeskybox() in the level's own script, else a dome-shaped mesh of the level (radius ~1000)."""
+    from coraline.dscript import Script
+    p = os.path.join(files, level, 'scripts', f'{level}.ds')
+    if os.path.exists(p):
+        try:
+            sc = Script(open(p, 'rb').read())
+            want = hashes.crc('changeskybox')
+            for fn in sc.funcs:
+                ins = fn.ins
+                for i, x in enumerate(ins):
+                    if x.ext and want in x.ext:                           # world.changeskybox(...)
+                        for y in ins[i - 6 if i > 6 else 0:i + 8]:
+                            if y.op == 5 and y.ext and L.get(T_MESH, y.ext[0]):
+                                return y.ext[0]
+        except Exception:
+            pass
+    from coraline.assets import Mesh3d, Mesh3dData
+    for k, b in L.streams[T_MESH].entries:
+        try:
+            m = Mesh3d(b, k)
+            db = L.get(T_MESHDATA, m.meshdata)
+            if not db:
+                continue
+            p = np.array(Mesh3dData(db, m.meshdata).positions)
+            if len(p) < 20:
+                continue
+            r = np.linalg.norm(p, axis=1)
+            if r.min() > 400 and r.max() > 800 and np.abs(p.mean(0)[[0, 2]]).max() < 200:
+                return k
+        except Exception:
+            continue
+    return None
+
 
 def convert_level(files, out, level):
     t0 = time.time()
@@ -226,8 +297,11 @@ def convert_level(files, out, level):
             g.add_child(root, groups[name][0]); gc.add_child(croot, groups[name][1])
         return groups[name]
 
+    listed = cell_listed_objects(files, level, grid.keys)
     for key in grid.keys:
         n, cn = build(key)
+        if n is not None and listed is not None:
+            g.j['nodes'][n].setdefault('extras', {})['cellListed'] = key in listed
         if n is not None: g.add_child(group('world', 'world')[0], n)
         if cn is not None: gc.add_child(group('world', 'world')[1], cn)
     if L.gameplay and L.gameplay.get(T_INST):
@@ -245,6 +319,16 @@ def convert_level(files, out, level):
     for nm, chans, dur, key in obj_anims:
         g.animation(f'object:{nm}', chans, extras={'object': hexkey(key), 'duration': dur[0], 'start': round(dur[1], 4)})
     os.makedirs(os.path.join(out, 'levels'), exist_ok=True)
+    sky = level_sky(files, L, level)
+    sky_info = None
+    if sky:
+        gs = GLTF()
+        ssb = SceneBuilder(gs, L.get, PngCache(), names)
+        mi = ssb.mesh(sky, name=f'sky_{sky:08x}')
+        if mi is not None:
+            gs.node(name=f'{level}_sky', mesh=mi, root=True, extras={'sky': hexkey(sky)})
+            sky_info = {'file': f'levels/{level}_sky.glb', 'key': hexkey(sky),
+                        'bytes': gs.write_glb(os.path.join(out, 'levels', f'{level}_sky.glb'))}
     path = os.path.join(out, 'levels', f'{level}.glb')
     size = g.write_glb(path)
     csize = gc.write_glb(os.path.join(out, 'levels', f'{level}_collision.glb'))
@@ -253,6 +337,7 @@ def convert_level(files, out, level):
             'materials': len(g.j['materials']), 'textures': len(g.j['textures']),
             'triangles': sb.stats['triangles'], 'objectAnimations': len(obj_anims),
             'collision': {'file': f'levels/{level}_collision.glb', 'bytes': csize, 'triangles': col_tris[0]},
+            'sky': sky_info, 'cellListed': None if listed is None else len(listed),
             'missing': {k: [hexkey(x) for x in sorted(v)] for k, v in sb.missing.items() if v},
             'missingInstances': [hexkey(x) for x in sorted(missing_inst)], 'seconds': round(time.time() - t0, 1)}
     return info
@@ -544,6 +629,10 @@ def convert_scenes(files, out, level, chars, anim_skels):
         rec = {'key': hexkey(ri.key), 'character': ch, 'position': [round(x, 5) for x in pos],
                'rotation': [round(x, 6) for x in rot], 'name': names.exact(ri.key),
                'atStart': at_start, '_refs': script_text.count(struct.pack('>I', ri.key))}
+        cb = comps.get(AI_CREATE, {}).get(scenes_mod.F_AI_CREATECB)
+        attach = ex.attachments(struct.unpack_from('>I', cb)[0]) if cb and len(cb) >= 4 else []
+        if attach:
+            rec['attachments'] = attach
         if ch == 'character_player':
             player_start = rec
         placed.append(rec)
@@ -558,8 +647,26 @@ def convert_scenes(files, out, level, chars, anim_skels):
         r['primary'] = r['character'] != 'character_player' and (r['character'] in CROWD_CHARACTERS or best.get(r['character']) is r)
         del r['_refs']
     os.makedirs(os.path.join(out, 'scenes'), exist_ok=True)
+    # fog (FogZoneComponent::UpdatePersonSim -> RenderMgr_SetFog): while the player is inside a zone's box the
+    # level is fogged with its colour (0xRRGGBB), linear from 'start' to 'end'; elsewhere the executable's
+    # defaults. The sky dome is drawn without fog (Skydome::RenderCB turns it off).
+    fog_zones = []
+    for ri in insts.values():
+        for ctype, d in ex.components(ri):
+            if ctype != FOG_ZONE or not d.get(0x8DDAF3EE, b'\0').strip(b'\0'):
+                continue
+            col = struct.unpack_from('>I', d[0x665648E9])[0] if 0x665648E9 in d else 0x808080
+            st = struct.unpack_from('>f', d[0x9F79558F])[0] if 0x9F79558F in d else 10.0
+            en = struct.unpack_from('>f', d[0x00FC33B1])[0] if 0x00FC33B1 in d else 400.0
+            pos = ex.world(ri)[0]
+            lo, hi = ri.aabb
+            fog_zones.append({'key': hexkey(ri.key), 'color': [((col >> s_) & 255) / 255 for s_ in (16, 8, 0)],
+                              'start': round(st, 3), 'end': round(en, 3),
+                              'min': [round(pos[i] + lo[i], 3) for i in range(3)],
+                              'max': [round(pos[i] + hi[i], 3) for i in range(3)]})
     doc = {'level': level, 'title': LEVEL_TITLES.get(level, level), 'playerStart': player_start,
-           'placedCharacters': placed, 'ambient': ex.ambient(), 'scenes': scenes}
+           'placedCharacters': placed, 'ambient': ex.ambient(), 'scenes': scenes,
+           'fog': {'zones': fog_zones, 'default': FOG_DEFAULT}}
     with open(os.path.join(out, 'scenes', f'{level}.json'), 'w', encoding='utf-8') as fh:
         json.dump(doc, fh, separators=(',', ':'))
     vo_total = sum(len(a['voice']) for s in scenes for a in s['actors'])
