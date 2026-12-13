@@ -290,6 +290,7 @@ function applyObjectAnims() {
 }
 
 window.viewerState = S;                          // for debugging from the browser console
+window.viewerDebug = { get camera() { return camera; }, get scene() { return scene; }, THREE };
 
 async function spawnPlaced() {
   if (S.placed) { scene.remove(S.placed); S.placed = null; }
@@ -357,12 +358,51 @@ function applyGroupVisibility() {
   if (!S.root || S.kind !== 'level') return;
   const gp = S.root.getObjectByName('gameplay_objects'); if (gp) gp.visible = S.opts.gameplay;
   const up = S.root.getObjectByName('unplaced_objects'); if (up) up.visible = S.opts.unplaced;
-  // "Only streamed objects": hides map objects that no map cell of this level streams in (extras.cellListed
-  // false). Static objects (terrain) also have that flag, so this is a debugging aid, off by default.
-  const hideUnloaded = S.opts.loadedonly;
-  const world = S.root.getObjectByName('world');
-  if (world) for (const n of world.children) if (n.userData && n.userData.cellListed === false) n.visible = !hideUnloaded;
+  S.cellView = null;                              // re-run the map cell filter (applyMapCells) next frame
   if (S.sky) S.sky.visible = !!S.cut || S.opts.skyfree;
+}
+
+// Map cells (levelDoc.map): the game draws only the map objects of the cell the player is in and of the cells
+// linked to it, so from the garden the house's interior sets (another cell) are not there. In cutscenes this
+// follows the camera; in free flight only with "Current map cell only".
+function cellGroups(map) {
+  if (map._groups) return map._groups;
+  const parent = map.cells.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  map.cells.forEach((c, i) => { for (const j of c.links) parent[find(j)] = find(i); });
+  const listed = new Set(); for (const s of map.objectSets) for (const k of s) listed.add(k);
+  const filled = new Set(); map.cells.forEach((c, i) => { if (map.objectSets[c.objects].length) filled.add(find(i)); });
+  return (map._groups = { find, listed, filled });
+}
+function activeCells(map, p) {
+  const { find, filled } = cellGroups(map);
+  const outside = (c) => Math.max(...c.planes.map(([x, y, z, d]) => x * p.x + y * p.y + z * p.z - d));
+  const usable = map.cells.map((c, i) => i).filter((i) => filled.has(find(i)));    // empty cells load nothing
+  let hit = usable.filter((i) => outside(map.cells[i]) <= 0.5);
+  if (!hit.length) {                              // camera outside every cell: the nearest one
+    let best = -1, bd = Infinity;
+    for (const i of usable) { const o = outside(map.cells[i]); if (o < bd) { bd = o; best = i; } }
+    if (best >= 0) hit = [best];
+  }
+  const roots = new Set(hit.map(find));
+  return map.cells.map((_, i) => i).filter((i) => roots.has(find(i)));
+}
+function applyMapCells() {
+  const map = S.levelDoc && S.levelDoc.map, world = S.root && S.root.getObjectByName('world');
+  if (!world) return;
+  const on = !!map && (!!S.cut || S.opts.loadedonly);
+  const cells = on ? activeCells(map, camera.position) : null;
+  const view = cells ? cells.join(',') : '';
+  if (view === S.cellView) return;
+  S.cellView = view;
+  let keep = null;
+  if (cells) { keep = new Set(); for (const i of cells) for (const k of map.objectSets[map.cells[i].objects]) keep.add(k); }
+  const { listed } = map ? cellGroups(map) : { listed: new Set() };
+  for (const n of world.children) {
+    const k = n.userData && n.userData.key; if (!k) continue;
+    const out = !!keep && listed.has(k) && !keep.has(k);
+    if (out !== !!n.userData.cellHidden) { n.userData.cellHidden = out; n.visible = !out; }
+  }
 }
 
 // Fog as the game sets it (FogZoneComponent): the zone the camera is in, else the engine default. With the
@@ -586,7 +626,7 @@ function stopCutscene() {
   for (const v of cut.voice) if (v.audio) v.audio.pause();
   scene.remove(cut.group);
   for (const { targets } of (cut.objects || new Map()).values()) for (const x of targets) x.action.stop();
-  for (const h of cut.hides || []) h.node.visible = true;
+  for (const h of cut.hides || []) h.node.visible = !h.node.userData.cellHidden;
   S.cut = null;
   applyGroupVisibility();
   setPlacedForScene(null);
@@ -621,7 +661,7 @@ function poseCutscene() {
     a.group.visible = vis;
   }
   if (cut.objects && cut.objects.size) poseObjects(cut, t);
-  for (const h of cut.hides) h.node.visible = t < h.time;
+  for (const h of cut.hides) h.node.visible = t < h.time && !h.node.userData.cellHidden;
   if (S.opts.cutcam && cut.cams.length) applyCutCamera(t + cut.camStart);
   // subtitles
   const sub = $('subs');
@@ -1296,7 +1336,7 @@ function buildToolbar() {
       toggle('Wireframe', 'wire', () => applyMaterialOptions()), toggle('Gameplay objects', 'gameplay', applyGroupVisibility),
       toggle('Unplaced', 'unplaced', applyGroupVisibility), toggle('Characters', 'characters', spawnPlaced),
       toggle('All spawn points', 'allspawns', spawnPlaced),
-      toggle('Sky and fog', 'skyfree', applyGroupVisibility), toggle('Only streamed objects', 'loadedonly', applyGroupVisibility),
+      toggle('Sky and fog', 'skyfree', applyGroupVisibility), toggle('Current map cell only', 'loadedonly', applyGroupVisibility),
       toggle('Ambient motion', 'ambient', applyObjectAnims), toggle('Collision', 'collision', toggleCollision),
       toggle('All object tracks (debug)', 'alltracks', applyObjectAnims));
     const g2 = el('div', 'grp'); const b = el('button', null, 'Reset view'); b.onclick = () => { if (S.cut) S.opts.cutcam = false; stopWalk(); frameLevel(); buildToolbar(); }; g2.append(b);
@@ -1460,7 +1500,7 @@ function tick() {
   }
   if (S.placed && S.placed.visible) for (const m of S.placed.userData.mixers || []) m.update(dt);
   if (S.pickBox) S.pickBox.update();
-  if (S.kind === 'level') applyFog();
+  if (S.kind === 'level') { applyFog(); applyMapCells(); }
   if ($('c').style.display !== 'none') {
     if (S.sky && S.sky.visible) {               // the sky first, centred on the camera, then the level over it
       S.sky.position.copy(camera.position);

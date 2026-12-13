@@ -148,6 +148,51 @@ def cell_listed_objects(files, level, grid_keys):
     return {grid_keys[i] for i in idx if i < len(grid_keys)}
 
 
+def map_cells(files, level):
+    """The level's map cells (stream `_c`, little-endian; FORMATS.md 3.11). The game draws the map objects
+    of the cell the player is in (MapCellMgr::GetCell) and of the cells it links to (its cell key list:
+    the house's rooms load together); the rest of the shared map, such as the house interiors seen from
+    the garden, is not loaded. Each cell: its six bounding planes (n.p <= d inside), the indices of the
+    cells it links to, and an index into 'objectSets' (the grid instance keys it loads; several cells
+    share one set). None if the level has no cells."""
+    from coraline.vaps import Vaps
+    p = os.path.join(files, level, f'{level}_c.wii')
+    if not os.path.exists(p):
+        return None
+    try:
+        v = Vaps(p)
+    except Exception:
+        return None
+    raw = []
+    for key, size, off in v.entries:
+        c = v.get(key)
+        if not c or len(c) < 0x70:
+            continue
+        offs = struct.unpack_from('<8I', c, 4)
+        counts = [struct.unpack_from('<H', c, 0x24 + 4 * i + 2)[0] for i in range(6)]
+        if offs[0] + 96 > len(c):
+            continue
+        pl = struct.unpack_from('<24f', c, offs[0])
+        planes = [[round(x, 4) for x in pl[i:i + 4]] for i in range(0, 24, 4)]
+
+        def keys(i):
+            n, o = counts[i], offs[2 + i]
+            return list(struct.unpack_from(f'<{n}I', c, o)) if n and o + 4 * n <= len(c) else []
+        raw.append((key, planes, keys(0), sorted(keys(1))))
+    if not raw:
+        return None
+    index = {k: i for i, (k, *_r) in enumerate(raw)}
+    sets, set_index, cells = [], {}, []
+    for key, planes, links, objs in raw:
+        t = tuple(objs)
+        if t not in set_index:
+            set_index[t] = len(sets); sets.append([hexkey(x) for x in objs])
+        cells.append({'key': hexkey(key), 'planes': planes,
+                      'links': [index[x] for x in links if x in index and x != key],
+                      'objects': set_index[t]})
+    return {'cells': cells, 'objectSets': sets}
+
+
 def level_sky(files, L, level):
     """The level's sky dome mesh (Skydome: drawn around the camera behind everything): the first
     world:changeskybox() in the level's own script, else a dome-shaped mesh of the level (radius ~1000)."""
@@ -666,7 +711,7 @@ def convert_scenes(files, out, level, chars, anim_skels):
                               'max': [round(pos[i] + hi[i], 3) for i in range(3)]})
     doc = {'level': level, 'title': LEVEL_TITLES.get(level, level), 'playerStart': player_start,
            'placedCharacters': placed, 'ambient': ex.ambient(), 'scenes': scenes,
-           'fog': {'zones': fog_zones, 'default': FOG_DEFAULT}}
+           'fog': {'zones': fog_zones, 'default': FOG_DEFAULT}, 'map': map_cells(files, level)}
     with open(os.path.join(out, 'scenes', f'{level}.json'), 'w', encoding='utf-8') as fh:
         json.dump(doc, fh, separators=(',', ':'))
     vo_total = sum(len(a['voice']) for s in scenes for a in s['actors'])
