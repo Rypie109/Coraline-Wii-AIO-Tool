@@ -42,9 +42,14 @@ class Handler(SimpleHTTPRequestHandler):
         for prefix, root in self.mounts:
             p = prefix.rstrip('/')
             if path == p or path.startswith(p + '/'):
-                rel = path[len(p):].lstrip('/')
+                rel = path[len(p):].replace('\\', '/').lstrip('/')     # Windows also splits on backslashes
                 parts = [x for x in rel.split('/') if x not in ('', '.', '..')]
-                return os.path.join(root, *parts)
+                if any(':' in x for x in parts):                       # drive letters, alternate streams
+                    break
+                full = os.path.join(root, *parts)
+                if os.path.commonpath([os.path.abspath(root), os.path.abspath(full)]) != os.path.abspath(root):
+                    break
+                return full
         return os.path.join(os.devnull, 'missing')            # nothing outside the mounts is served
 
     def send_head(self):

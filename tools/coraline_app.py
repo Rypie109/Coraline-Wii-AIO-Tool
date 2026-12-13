@@ -1,6 +1,7 @@
-"""Coraline (Wii) Viewer: a desktop app for browsing an extracted copy of the game.
+"""Coraline Wii AIO Tool: a desktop app for an extracted copy of the game. It converts the game for the
+3D viewer (levels, cutscenes, characters, sounds, movies) and hosts the level editor (level_editor.py).
 
-usage: CoralineViewer.exe [game folder] [options]       (or: python -I coraline_app.py ...)
+usage: CoralineWiiAIO.exe [game folder] [options]       (or: python -I coraline_app.py ...)
 
   game folder    the extracted disc: Dolphin "Extract Entire Disc" output, its files/ folder, or any
                  folder that contains global/global.wii. Without it, the last folder used is opened,
@@ -10,7 +11,8 @@ usage: CoralineViewer.exe [game folder] [options]       (or: python -I coraline_
   --rebuild      convert again from scratch
   --port N       first port to try (default 8765)
   --no-browser   do not open the browser automatically
-  --headless     no window: print progress to the console (used by CoralineViewer.bat)
+  --headless     no window: print progress to the console (see CoralineWiiAIO.bat)
+  --editor       open the level editor as well
 
 The first run converts the game (about 2 minutes) while the viewer shows the progress; later runs
 reuse the converted files and open immediately. Nothing is written to the game folder.
@@ -27,7 +29,7 @@ ICON_PNG = os.path.join(ROOT, 'viewer', 'icon-64.png')
 if not FROZEN:
     sys.path.insert(0, HERE)
 
-APP_NAME = 'Coraline Viewer'
+APP_NAME = 'Coraline Wii AIO Tool'
 APP_VERSION = '1.0.0'
 CONVERTER_VERSION = 4          # bump when the converters change output in an incompatible way
 MARKERS = ('global/global.wii', 'global/scripts/char.ddf', 'global/a_strm_s.wii')
@@ -460,7 +462,7 @@ def run_gui(a):
     existing = running_instance()
     if existing:
         webbrowser.open(existing)
-        messagebox.showinfo(APP_NAME, 'Coraline Viewer is already running, so the viewer was opened in your browser.\n\n'
+        messagebox.showinfo(APP_NAME, f'{APP_NAME} is already running, so the viewer was opened in your browser.\n\n'
                                       'Look for its window on the taskbar to change the game folder or settings.', parent=root)
         return 0
 
@@ -506,7 +508,7 @@ def run_gui(a):
         except tk.TclError:
             pass
     ttk.Label(head, text=APP_NAME, style='Title.TLabel').grid(row=0, column=1, sticky='w')
-    ttk.Label(head, text="Explore the Wii game's levels, cutscenes, characters, sounds and movies.",
+    ttk.Label(head, text="Explore the Wii game's levels, cutscenes, characters, sounds and movies, and edit its levels.",
               style='Dim.TLabel').grid(row=1, column=1, sticky='w')
 
     ttk.Separator(main).grid(row=1, column=0, sticky='ew', pady=12)
@@ -535,14 +537,16 @@ def run_gui(a):
     detail_lbl.grid(row=3, column=0, columnspan=2, sticky='w', pady=(6, 0))
 
     # buttons
-    bf = ttk.Frame(main); bf.grid(row=4, column=0, sticky='ew', pady=(16, 0), **pad); bf.columnconfigure(2, weight=1)
+    bf = ttk.Frame(main); bf.grid(row=4, column=0, sticky='ew', pady=(16, 0), **pad); bf.columnconfigure(3, weight=1)
     primary = ttk.Button(bf, text='Open viewer', style='Big.TButton')
     primary.grid(row=0, column=0)
+    editor_btn = ttk.Button(bf, text='Level editor', command=lambda: open_editor())
+    editor_btn.grid(row=0, column=1, padx=(8, 0))
     video_var = tk.BooleanVar(value=video)
     ttk.Checkbutton(bf, text='Include movies (1.9 GB)', variable=video_var,
-                    command=lambda: on_video()).grid(row=0, column=1, padx=(16, 0))
+                    command=lambda: on_video()).grid(row=0, column=2, padx=(16, 0))
     more = ttk.Menubutton(bf, text='More')
-    more.grid(row=0, column=3)
+    more.grid(row=0, column=4)
     menu = tk.Menu(more, tearoff=False); more['menu'] = menu
     auto_var = tk.BooleanVar(value=settings.get('autoOpen', True))
 
@@ -555,6 +559,24 @@ def run_gui(a):
 
     # ---------------------------------------------------------------- behaviour
     ui = {'opened': False, 'last': None, 'readySize': None}
+    editor = {'svc': None}
+
+    def open_editor():
+        """The level editor runs in this process: its own local server, opened in an app window."""
+        if not ctrl.game:
+            choose()
+            if not ctrl.game:
+                return
+        if editor['svc'] is None:
+            from level_editor import EditorService
+            try:
+                editor['svc'] = EditorService(root, port=a.port + 25, appdir=os.path.join(APPDIR, 'editor'))
+            except OSError as e:
+                fail(f'Could not start the level editor: {e}')
+                return
+        if editor['svc'].backend.game != ctrl.game:
+            editor['svc'].set_game(ctrl.game)
+        editor['svc'].open()
 
     def remember(**kw):
         settings.update(kw); save_settings(settings)
@@ -584,6 +606,8 @@ def run_gui(a):
         if probe.remaining() and not rebuild and not quiet and not check_space(probe):
             return False
         ctrl.set_game(game, rebuild=rebuild)
+        if editor['svc'] is not None:
+            editor['svc'].set_game(game)
         remember(game=game)
         game_var.set(game)
         game_note.configure(text=f'✓ {ctrl.title or "Coraline"} found', style='Ok.TLabel')
@@ -665,12 +689,14 @@ def run_gui(a):
 
     def about():
         messagebox.showinfo(f'About {APP_NAME}', f'{APP_NAME} {APP_VERSION}\n\n'
-                            'A fan-made viewer for the Wii game Coraline. It reads your own extracted copy of the disc and '
-                            'converts it for viewing in your browser. No game files are included.\n\n'
+                            'A fan-made viewer and level editor for the Wii game Coraline. It reads your own extracted copy of the disc, '
+                            'converts it for viewing in your browser, and writes level edits only to a copy or a Riivolution patch. '
+                            'No game files are included.\n\n'
                             'Not affiliated with or endorsed by the game\'s publishers or the film\'s studio.\n\n'
                             '3D rendering uses three.js (MIT licence).', parent=root)
 
     menu.add_command(label='Open the viewer in the browser', command=lambda: webbrowser.open(ctrl.url))
+    menu.add_command(label='Open the level editor', command=open_editor)
     menu.add_command(label='Open the converted files folder', command=open_folder)
     menu.add_separator()
     menu.add_command(label='Convert again from scratch…', command=rebuild)
@@ -738,6 +764,8 @@ def run_gui(a):
                                                  'Next time it continues from the last finished step.', parent=root):
                 return
         ctrl.shutdown()
+        if editor['svc'] is not None:
+            editor['svc'].shutdown()
         root.destroy()
 
     root.protocol('WM_DELETE_WINDOW', on_close)
@@ -757,6 +785,8 @@ def run_gui(a):
     first = a.game or settings.get('game')
     if first:
         root.after(100, lambda: start_game(first, rebuild=a.rebuild, quiet=not a.game))
+    if a.editor:
+        root.after(400, open_editor)
     root.mainloop()
     return 0
 
@@ -817,6 +847,7 @@ def main():
     ap.add_argument('--cache'); ap.add_argument('--port', type=int, default=8765)
     ap.add_argument('--no-video', action='store_true'); ap.add_argument('--rebuild', action='store_true')
     ap.add_argument('--no-browser', action='store_true'); ap.add_argument('--headless', action='store_true')
+    ap.add_argument('--editor', action='store_true')
     a = ap.parse_args()
     if a.headless:
         sys.exit(run_headless(a))

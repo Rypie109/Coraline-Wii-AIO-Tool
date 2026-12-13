@@ -1,13 +1,86 @@
-# Coraline (Wii) reverse engineering
+# Coraline Wii AIO Tool
 
-Everything here was produced from the disc in `DATA/`, which is left untouched. The full format
-specification is in **[FORMATS.md](FORMATS.md)**.
+Tools for the Wii game *Coraline* (RKLE): a 3D viewer, a level editor, a debug-menu mod, and the
+reverse-engineering work behind them. Everything works from **your own extracted copy of the game**;
+no game files are included here.
 
-## Using this repository
+- **Viewer.** Levels (with collision, ambient motion and a walk mode), every in-engine cutscene with
+  voice and subtitles, all characters and animations, sounds, movies and textures, in your browser.
+- **Level editor.** Move, turn and hide the objects placed in any level, then export the result into a
+  copy of the disc (for Dolphin or a WBFS) or as a Riivolution patch.
+- **Debug menu mod** (command line). Restores the developers' Debug button and level select, and adds a
+  "Play As" character switcher to the pause menu.
+
+The format specification is in **[FORMATS.md](FORMATS.md)**.
+
+## Download and run
+
+Get `CoralineWiiAIO.exe` from the [Releases](../../releases) page (Windows, one file, no install, no
+Python needed). The viewer and the editor are in that one exe.
+
+1. Extract your disc, for example with Dolphin: right-click the game, *Properties → Filesystem →*
+   right-click the disc *→ Extract Entire Disc*.
+2. Run `CoralineWiiAIO.exe` and choose the extracted folder (or drag the folder onto the exe).
+3. **Open viewer** converts the game once (about two minutes) and opens the viewer in your browser.
+   **Level editor** opens the editor in its own window (Microsoft Edge in app mode, or your browser).
+
+The game folder is only ever read. The viewer's converted files go to `%LOCALAPPDATA%\CoralineViewer`.
+
+### Level editor
+
+Pick a level and press *Open* (a level takes a few seconds to prepare the first time). Click an object
+or search the list.
+
+| Input | Does |
+|---|---|
+| Drag the selected object | move it along the ground |
+| Shift + drag / Ctrl + drag | raise or lower it / turn it |
+| Arrow keys, Page Up / Down | nudge 0.1 m (Shift: 1 m) |
+| Q / E | turn 15° (Shift: 90°) |
+| H or Delete | hide / show (no model and no collision in the game) |
+| F or double-click | focus on the selection |
+| Ctrl+Z / Ctrl+Y / Ctrl+S | undo / redo / save project |
+| Left / right / middle drag, wheel | orbit / pan / pan, zoom |
+
+The X/Y/Z and angle boxes take exact values; *Snap* moves in 0.25 m and 15° steps. Edits are kept per
+level between sessions, and *Save project* writes them to a `.cledit.json` file.
+
+*Export* writes the edited level into **another** extracted copy of the disc (never the folder it reads
+from; for example the debug mod's patched folder), optionally building a WBFS with
+[Wiimms ISO Tools](https://wit.wiimm.de/), or as a Riivolution patch (`riivolution/coraline_leveledit.xml`)
+for an SD card or Dolphin's `Load/Riivolution` folder.
+
+How it works: each object is a fixed-size record that the level stores several times (the streamed
+object table, one copy per map cell that uses it, and the gameplay dataset). An edit replaces every copy
+byte for byte. Hiding points the object at an empty mesh and a tiny collision box added to the level's
+streams. Limits:
+- it edits the objects a level already has; it can't add new ones,
+- an object moved far away streams in with the part of the map it came from,
+- objects driven by animation tracks or placed by scripts may ignore their placement (the editor warns),
+- lights and cameras can be moved but not turned.
+
+### Debug menu mod
+
+```
+python -I tools/make_debug_mod.py <extracted disc> --folder <new folder> [--wbfs <file.wbfs>] [--riivolution <dir>]
+```
+
+- **Main menu:** a Debug button with a level select for all 11 worlds.
+- **Pause menu:** *Play As* switches the player to any character the current level holds. Everyone moves
+  with Coraline's animations, so expect funny-looking bends.
+- **`main.dol` patch (54 words):** other bodies can carry Coraline's items and use the slingshot without
+  crashing.
+- **Gallery (Test Level):** a flat level with every character, for browsing their animations.
+  Experimental: some characters may not appear, and paging through several pages can crash.
+
+`--folder` makes a hard-linked patched copy (almost no extra space) that Dolphin can boot from
+`sys/main.dol`. Details are in the script's docstring.
+
+## Reverse-engineering tools
 
 The repository holds tools and documentation only. No game files, and nothing extracted,
 decoded, decompiled or converted from them, are included (see `.gitignore`). Bring your own
-legally obtained copy of the game.
+legally obtained copy of the game. The folders in the table below are created locally by the tools.
 
 1. Install Python 3.10+. The reverse-engineering tools use only the standard library; the
    viewer app also needs `pip install -r requirements.txt`.
@@ -64,21 +137,21 @@ Run each one with `python -I`, from `tools/`. Paths below are relative to `tools
 - **Names.** The game stores CRC-32 hashes, not names. `hashdb.json` marks each recovered name `exact` (the string exists somewhere on the disc or in the ELF) or `guess` (dictionary attack, about 98% precision against random decoys). Decompiled scripts list their guessed names in each file's header. Unrecovered names show as `g_/f_/fn_xxxxxxxx` or `H#xxxxxxxx`.
 - **Pseudocode.** The C in `decomp/` is readable, not compilable. The script pseudo-code prints `f(args)` callee-first, although the VM fetches the function value after evaluating its arguments. Every other operand is printed in its real evaluation order.
 
-## Viewer for an extracted copy of the game
+## Building the exe
 
-`Sharable tool/CoralineViewer.exe` is a single-file Windows app (29 MB, no Python needed) that works straight from anyone's own extracted disc. It bundles the converters, the viewer and a local web server; no game data is included.
+From the repository, `CoralineWiiAIO.bat` or `python -I tools/coraline_app.py` runs the same app (Python 3
+with `numpy` and `Pillow`; `--editor` also opens the level editor). To build the exe:
 
-1. Extract the disc, for example with Dolphin (right-click the game, then *Properties → Filesystem → Extract Entire Disc*).
-2. Run `CoralineViewer.exe` and choose the extracted folder (or drag the folder onto the exe). It finds the game files inside: the folder holding `global/` and the `l_xxxx` level folders, up to three levels down. The folder is remembered for next time.
-3. The window shows conversion progress and opens the viewer in the browser.
-   - **First run:** it converts the game into `%LOCALAPPDATA%\CoralineViewer\<game id>`. The 3D side is ready after about a minute; audio and movies finish in the background (about 2 minutes in all, 2.9 GB with movies, about 1 GB without).
-   - **Later runs:** they reuse the cache and open immediately. A second launch just opens the viewer of the one already running.
+```
+python -m venv --system-site-packages build/venv
+build/venv/Scripts/python -m pip install pyinstaller
+build/venv/Scripts/python build/build_exe.py        # writes build/dist/CoralineWiiAIO.exe
+```
 
-The window's *More* menu opens the converted files or the log, converts again from scratch, deletes the converted files (only what the converters wrote), or moves them to another drive; *Include movies* skips or adds the 1.9 GB of movies. Nothing is written to the game folder. Settings and the log live in `%LOCALAPPDATA%\CoralineViewer`.
-
-Command line: `CoralineViewer.exe [game folder] [--no-video] [--rebuild] [--cache DIR] [--port N] [--no-browser] [--headless]`.
-
-From the repository, `CoralineViewer.bat` or `python -I tools/coraline_app.py` runs the same app (Python 3 with `numpy` and `Pillow`). To rebuild the exe: `python -m venv --system-site-packages build/venv`, `build/venv/Scripts/python -m pip install pyinstaller`, then `build/venv/Scripts/python build/build_exe.py` (draws the icon with `build/make_icon.py`, writes `build/dist/CoralineViewer.exe`).
+The viewer window's *More* menu opens the converted files or the log, converts again from scratch,
+deletes the converted files (only what the converters wrote), or moves them to another drive. Command
+line: `CoralineWiiAIO.exe [game folder] [--editor] [--no-video] [--rebuild] [--cache DIR] [--port N]
+[--no-browser] [--headless]`.
 
 ## Walk mode
 

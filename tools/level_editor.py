@@ -1,6 +1,9 @@
 """Coraline (Wii) Level Editor: move, rotate and hide the objects placed in the game's levels.
 
-usage: CoralineLevelEditor.exe [game folder] [--port N] [--browser]      (or: python -I level_editor.py ...)
+Part of the Coraline Wii AIO Tool: the main app (coraline_app.py) hosts it through EditorService and
+opens it from its window. It also runs on its own:
+
+usage: python -I level_editor.py [game folder] [--port N] [--browser]
 
   game folder   the extracted disc (Dolphin "Extract Entire Disc" output, its files/ folder, or any folder
                 that contains global/global.wii). Without it, the last folder used is opened, or the
@@ -31,6 +34,12 @@ LOG_PATH = os.path.join(APPDIR, 'log.txt')
 MARKERS = ('global/global.wii', 'global/scripts/char.ddf', 'global/a_strm_s.wii')
 EDITABLE_LEVELS = ['l_d1nw', 'l_d1ow', 'l_d2nw', 'l_d2ow', 'l_d2dw', 'l_d3nw', 'l_d3ow', 'l_d3dw',
                    'l_d4nw', 'l_d4ow', 'l_d4dw', 'l_titl', 'l_cred']
+
+
+def use_appdir(path):
+    """Keeps the editor's settings, log, conversions and window profile under path."""
+    global APPDIR, LOG_PATH
+    APPDIR, LOG_PATH = path, os.path.join(path, 'log.txt')
 
 
 def log(msg):
@@ -234,8 +243,9 @@ def make_handler(backend):
                 base, rel = os.path.join(WEB, 'editor'), 'index.html'
             else:
                 base, rel = WEB, p.lstrip('/')
-            full = os.path.normpath(os.path.join(base, rel))
-            if not full.startswith(os.path.normpath(base)):
+            base = os.path.abspath(base)
+            full = os.path.abspath(os.path.join(base, rel.replace('/', os.sep)))
+            if ':' in rel or os.path.commonpath([base, full]) != base:
                 return os.path.join(WEB, '__nope__')
             return full
 
@@ -254,9 +264,20 @@ def make_handler(backend):
             self.end_headers()
             self.wfile.write(data)
 
+        def trusted(self):
+            """Only the editor page may use the API: the Host must be this server (no DNS rebinding) and the
+            request must carry the editor's header, which other web sites can't send cross-origin."""
+            port = self.server.server_address[1]
+            host_ok = self.headers.get('Host') in (f'127.0.0.1:{port}', f'localhost:{port}')
+            return host_ok and self.headers.get('X-Coraline-Editor') == '1'
+
         def do_GET(self):
-            if self.path.startswith('/api/state'):
-                return self.send_json(self.state())
+            if self.path.startswith('/api/'):
+                if not self.trusted():
+                    return self.send_json({'error': 'forbidden'}, 403)
+                if self.path.startswith('/api/state'):
+                    return self.send_json(self.state())
+                return self.send_json({'error': 'unknown request'}, 404)
             return super().do_GET()
 
         def state(self):
@@ -267,6 +288,8 @@ def make_handler(backend):
                     'wbfs': s.get('wbfsPath', ''), 'wit': bool(find_wit())}
 
         def do_POST(self):
+            if not self.trusted():
+                return self.send_json({'error': 'forbidden'}, 403)
             try:
                 n = int(self.headers.get('Content-Length') or 0)
                 req = json.loads(self.rfile.read(n) or b'{}')
@@ -323,6 +346,55 @@ def open_editor_window(url, browser=False, never=False):
         webbrowser.open(url)
 
 
+class TkCaller:
+    """Runs functions (file dialogs) on a Tk window's thread for the server's threads, and waits for them."""
+
+    def __init__(self, root):
+        self.root, self.calls = root, queue.Queue()
+        root.after(100, self.pump)
+
+    def __call__(self, fn):
+        done, box = threading.Event(), {}
+        self.calls.put((fn, done, box))
+        done.wait()
+        if 'error' in box:
+            raise box['error']
+        return box.get('result')
+
+    def pump(self):
+        while not self.calls.empty():
+            fn, done, box = self.calls.get()
+            try:
+                self.root.deiconify(); self.root.lift(); self.root.attributes('-topmost', True)
+                box['result'] = fn()
+            except Exception as e:
+                box['error'] = e
+            finally:
+                try: self.root.attributes('-topmost', False)
+                except Exception: pass
+                done.set()
+        self.root.after(100, self.pump)
+
+
+class EditorService:
+    """The editor's server, for a host app with a Tk window (coraline_app.py)."""
+
+    def __init__(self, root, port=8790, appdir=None):
+        if appdir:
+            use_appdir(appdir)
+        self.backend = Backend(TkCaller(root))
+        self.srv, self.url = start_server(self.backend, port)
+
+    def set_game(self, game):
+        self.backend.set_game(game)
+
+    def open(self, browser=False):
+        open_editor_window(self.url, browser)
+
+    def shutdown(self):
+        threading.Thread(target=self.srv.shutdown, daemon=True).start()
+
+
 # ---------------------------------------------------------------------------------------- window
 def run(a):
     import tkinter as tk
@@ -339,31 +411,7 @@ def run(a):
     if os.path.isfile(ICON):
         try: root.iconbitmap(default=ICON)
         except tk.TclError: pass
-    calls = queue.Queue()
-
-    def ui_call(fn):
-        """Runs fn on the window's thread (file dialogs) and waits for its result."""
-        done, box = threading.Event(), {}
-        calls.put((fn, done, box))
-        done.wait()
-        if 'error' in box:
-            raise box['error']
-        return box.get('result')
-
-    def pump():
-        while not calls.empty():
-            fn, done, box = calls.get()
-            try:
-                root.deiconify(); root.lift(); root.attributes('-topmost', True)
-                box['result'] = fn()
-            except Exception as e:
-                box['error'] = e
-            finally:
-                root.attributes('-topmost', False)
-                done.set()
-        root.after(100, pump)
-
-    backend = Backend(ui_call)
+    backend = Backend(TkCaller(root))
     try:
         srv, url = start_server(backend, a.port)
     except OSError as e:
@@ -412,7 +460,6 @@ def run(a):
     ttk.Label(main, text='Keep this window open while you edit; closing it stops the editor.',
               style='Dim.TLabel').grid(row=5, column=0, sticky='w', pady=(6, 0))
     root.resizable(True, False)
-    root.after(100, pump)
 
     first = a.game or load_settings().get('game')
     if first and find_game_root(first):

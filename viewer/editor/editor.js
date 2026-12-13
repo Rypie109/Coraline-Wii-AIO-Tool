@@ -33,7 +33,8 @@ window.editorState = S;     // for debugging from the console
 
 // ------------------------------------------------------------------ server
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) });
+  const headers = { 'X-Coraline-Editor': '1' };     // the server answers only requests carrying this header
+  const r = await fetch(path, body === undefined ? { headers } : { method: 'POST', headers, body: JSON.stringify(body) });
   const j = await r.json();
   if (!r.ok || j.error) throw new Error(j.error || r.statusText);
   return j;
