@@ -119,7 +119,7 @@ const S = {
   levelDoc: null, levelAudio: null, placed: null, collision: null, objActions: [], cut: null, lang: 'eng',
   audioFolder: null, audioIndex: [], videoRec: null, outfit: 'character_player', objByKey: null, globalAudio: null,
   opts: { vcol: true, textures: true, wire: false, gameplay: true, unplaced: false, skeleton: false,
-          characters: true, ambient: true, alltracks: false, collision: false, cutcam: true, subtitles: true },
+          characters: true, allspawns: false, ambient: true, alltracks: false, collision: false, cutcam: true, subtitles: true },
 };
 
 // ------------------------------------------------------------------ loading
@@ -275,7 +275,12 @@ async function spawnPlaced() {
   if (!S.opts.characters || !S.levelDoc || S.kind !== 'level') return;
   const group = new THREE.Group(); group.name = 'placed_characters'; S.placed = group; scene.add(group);
   const level = S.rec;
-  for (const p of S.levelDoc.placedCharacters || []) {
+  // Most placements are spawn points a mission switches on at one moment of the story: one-of-a-kind
+  // characters show at their main spot ('primary'), crowds at all of theirs, unless "All spawn points" is on.
+  // Coraline's own start markers are never drawn as extra Coralines.
+  const list = (S.levelDoc.placedCharacters || []).filter((p) => p.character !== 'character_player' &&
+    (S.opts.allspawns || p.primary !== false));
+  for (const p of list) {
     const ch = await loadCharacter(p.character).catch(() => null);
     if (!ch || S.placed !== group || S.rec !== level) return;
     const inst = instantiate(ch);
@@ -1225,6 +1230,7 @@ function buildToolbar() {
     g.append(toggle('Vertex lighting', 'vcol', () => applyMaterialOptions()), toggle('Textures', 'textures', () => applyMaterialOptions()),
       toggle('Wireframe', 'wire', () => applyMaterialOptions()), toggle('Gameplay objects', 'gameplay', applyGroupVisibility),
       toggle('Unplaced', 'unplaced', applyGroupVisibility), toggle('Characters', 'characters', spawnPlaced),
+      toggle('All spawn points', 'allspawns', spawnPlaced),
       toggle('Ambient motion', 'ambient', applyObjectAnims), toggle('Collision', 'collision', toggleCollision),
       toggle('All object tracks (debug)', 'alltracks', applyObjectAnims));
     const g2 = el('div', 'grp'); const b = el('button', null, 'Reset view'); b.onclick = () => { if (S.cut) S.opts.cutcam = false; stopWalk(); frameLevel(); buildToolbar(); }; g2.append(b);

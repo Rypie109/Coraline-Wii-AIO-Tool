@@ -98,8 +98,10 @@ def script_actions(script_blobs):
     (later scripts override earlier ones, like the VM's global table)."""
     from .dscript import Script, Namer
     from .dsdecomp import decompile_script
-    W, OBJ, MSG, TIMER, TRANS = (f'{crc(n):08x}' for n in ('world', 'obj', 'message', 'createtimer', 'dotransition'))
-    re_send = re.compile(rf'g_{W}\.f_{OBJ}\(g_{W}, {_H}\)\.f_{MSG}\(r\d+, {_H}')
+    W, OBJ, MSG, TIMER, TRANS, OBJMSG = (f'{crc(n):08x}' for n in ('world', 'obj', 'message', 'createtimer',
+                                                                    'dotransition', 'objmessage'))
+    # world.obj(key).message(msg) and world.objmessage(key, msg) (DWorld::ObjMessage) send the same message
+    re_send = re.compile(rf'g_{W}\.f_{OBJ}\(g_{W}, {_H}\)\.f_{MSG}\(r\d+, {_H}|g_{W}\.f_{OBJMSG}\(g_{W}, {_H}, {_H}')
     re_timer = re.compile(rf'g_{TIMER}\({_H}, ([\d.]+)')
     re_trans = re.compile(rf'g_{W}\.f_{TRANS}\(g_{W}, {_H}, {_H}\)')
     re_call = re.compile(r'^\s*(?:r\d+ = )?((?:g|fn)_[0-9a-f]{8})\((.*)\)\s*$')
@@ -118,8 +120,9 @@ def script_actions(script_blobs):
             if cur is None or line.startswith('end'):
                 continue
             for m in re_send.finditer(line):
-                if ('send', _hv(m.group(1)), _hv(m.group(2))) not in cur:
-                    cur.append(('send', _hv(m.group(1)), _hv(m.group(2))))
+                obj, msg = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+                if ('send', _hv(obj), _hv(msg)) not in cur:
+                    cur.append(('send', _hv(obj), _hv(msg)))
             m = re_timer.search(line)
             if m: cur.append(('timer', _hv(m.group(1)), float(m.group(2))))
             m = re_trans.search(line)

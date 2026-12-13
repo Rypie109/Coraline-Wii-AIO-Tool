@@ -40,6 +40,10 @@ LEVEL_TITLES = {'l_titl': 'Title screen', 'l_cred': 'Credits', 'l_d1ow': 'Day 1,
                 'l_d3dw': 'Day 3, Dream World', 'l_d4ow': 'Day 4, Other World', 'l_d4nw': 'Day 4, Normal World',
                 'l_d4dw': 'Day 4, Dream World'}
 PLAYER_SKELETON = 0x68731fef
+# characters that appear in numbers (spawn points of these are all shown; other characters show once)
+CROWD_CHARACTERS = {'character_rat', 'character_mouse', 'character_spider', 'character_dogbat', 'character_snapdragon',
+                    'character_porcupine', 'character_valdo', 'character_dog', 'character_dog_02', 'character_dog_sit',
+                    'character_pinturtle'} | {f'character_juggle_0{i}' for i in range(1, 6)}
 INSTANCE_TYPE = {0: 'static', 2: 'static', 4: 'helper', 6: 'other', 7: 'light', 17: 'object'}
 
 np.seterr(all='ignore')
@@ -400,6 +404,7 @@ def convert_character(files, out, char, level, anims_for_skel, embed_anims):
     skin = Skin4Rom(L.get(T_SKIN, char['mesh']), char['mesh'])
     g = GLTF()
     sb = SceneBuilder(g, L.get, PngCache(), names)
+    sb.min_alpha = 0.6       # the ghost boy is stored fully transparent; the game fades him in from script
     root, joints = add_skeleton(g, skel, bnames, root_name=f'{char["name"]}_skeleton')
     sk = g.skin(joints, inverse_bind_matrices(skel, skin), skeleton=root, name=char['name'])
     mesh = sb.mesh(char['mesh'], name=f'{char["name"]}_mesh', skin=skin)
@@ -518,6 +523,12 @@ def convert_scenes(files, out, level, chars, anim_skels):
                 if int(fl['name_hash'], 16) == cf and fl['offset'] + 4 <= len(body):
                     v = struct.unpack_from('>I', body, fl['offset'])[0]
                     if v in rid_names: arch_char[a] = rid_names[v]
+    # Most of these are AI spawn points (AiCreateComponent) that a mission script switches on at one moment
+    # of the story; only a set first field ('create at start', PersistenceReset) spawns with the level. So
+    # one story character can have several spawn points that never coexist. Each one-of-a-kind character
+    # gets one 'primary' spawn point (the one the level's scripts use most); crowds keep all of theirs.
+    script_text = b''.join(blobs)
+    AI_CREATE = 0x59593722
     placed, player_start = [], None
     for ri in insts.values():
         ch = None
@@ -528,11 +539,24 @@ def convert_scenes(files, out, level, chars, anim_skels):
         ch = ch or arch_char.get(ri.archetype)
         if ch is None or ch not in by_name: continue
         pos, rot = ex.world(ri)
+        comps = dict(ex.components(ri))
+        at_start = bool(comps.get(AI_CREATE, {}).get(0x8ddaf3ee, b'\0').strip(b'\0')) if AI_CREATE in comps else True
         rec = {'key': hexkey(ri.key), 'character': ch, 'position': [round(x, 5) for x in pos],
-               'rotation': [round(x, 6) for x in rot], 'name': names.exact(ri.key)}
+               'rotation': [round(x, 6) for x in rot], 'name': names.exact(ri.key),
+               'atStart': at_start, '_refs': script_text.count(struct.pack('>I', ri.key))}
         if ch == 'character_player':
             player_start = rec
         placed.append(rec)
+    best = {}
+    for r in placed:
+        if r['character'] in CROWD_CHARACTERS or r['character'] == 'character_player':
+            continue
+        cur = best.get(r['character'])
+        if cur is None or (r['atStart'], r['_refs']) > (cur['atStart'], cur['_refs']):
+            best[r['character']] = r
+    for r in placed:
+        r['primary'] = r['character'] != 'character_player' and (r['character'] in CROWD_CHARACTERS or best.get(r['character']) is r)
+        del r['_refs']
     os.makedirs(os.path.join(out, 'scenes'), exist_ok=True)
     doc = {'level': level, 'title': LEVEL_TITLES.get(level, level), 'playerStart': player_start,
            'placedCharacters': placed, 'ambient': ex.ambient(), 'scenes': scenes}

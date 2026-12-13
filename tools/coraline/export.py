@@ -71,6 +71,7 @@ class SceneBuilder:
         self.texture_uri = texture_uri  # key -> relative uri when not embedding
         self.tex = {}
         self.mat = {}
+        self.min_alpha = None           # characters: groups stored fully transparent (faded in by script) get this
         self.meshes = {}
         self.missing = {'texture': set(), 'mesh': set(), 'meshdata': set()}
         self.stats = {'triangles': 0, 'vertices': 0}
@@ -101,6 +102,9 @@ class SceneBuilder:
         unlit = lighting in (Mesh3dData.LIGHT_NONE, Mesh3dData.LIGHT_VERTEX_COLOUR)
         fb = grp.kind == MeshGroup.KIND_FBEFFECT
         alpha = 1.0 if not (0.0 <= grp.alpha <= 1.0) else grp.alpha
+        data_alpha = alpha
+        if self.min_alpha is not None and alpha < 0.05:
+            alpha = self.min_alpha
         blend = grp.blend
         if fb:
             mode, alpha = 'BLEND', FBEFFECT_ALPHA
@@ -119,6 +123,7 @@ class SceneBuilder:
         if grp.no_depth_write: extras['depthWrite'] = False
         if layers: extras['layerTextures'] = [hexkey(t) for t in layers]
         if grp.tex: extras['texture'] = hexkey(grp.tex)
+        if data_alpha != alpha: extras['dataAlpha'] = data_alpha
         name = (self.names(grp.tex, 'tex_') if grp.tex else 'untextured') + ('' if mode == 'OPAQUE' else f'_{mode.lower()}')
         m = self.g.material(name, texture=tex, base=(1, 1, 1, alpha), alpha_mode=mode, cutoff=ALPHA_CUTOFF,
                             double_sided=grp.double_sided or mode != 'OPAQUE', unlit=unlit,
