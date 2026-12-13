@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Coraline Level Editor</title>
+<link rel="icon" href="/icon-64.png">
+<style>
+  :root {
+    --bg: #14161b; --panel: #1b1e25; --panel2: #232731; --line: #2e3340; --text: #e6e8ee; --dim: #9aa1b2;
+    --accent: #6ea8ff; --accent2: #3a5fa8; --warn: #e0a85a; --ok: #6fcf97; --bad: #ef7d7d; --edit: #f2c94c;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 13px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
+  #app { display: grid; grid-template-columns: 340px 1fr; height: 100%; }
+  #side { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  header { padding: 12px 14px 8px; }
+  h1 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
+  .sub, .dim { color: var(--dim); font-size: 12px; }
+  .sec { padding: 10px 14px; border-top: 1px solid var(--line); }
+  .sec h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--dim); margin: 0 0 8px; font-weight: 600; }
+  button, select, input[type=search], input[type=text], input[type=number] {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+    padding: 5px 8px; font: inherit; outline: none;
+  }
+  input[type=number] { width: 100%; padding: 4px 6px; }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { border-color: #46506a; }
+  button.primary { background: var(--accent2); border-color: var(--accent); }
+  button.on { background: var(--accent2); border-color: var(--accent); }
+  button:disabled, input:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row > * { min-width: 0; }
+  .grow { flex: 1; }
+  .grid3 { display: grid; grid-template-columns: 16px 1fr 16px 1fr 16px 1fr; gap: 4px 4px; align-items: center; }
+  .grid3 label { color: var(--dim); font-size: 11px; text-align: right; }
+  #list { flex: 1; overflow: auto; min-height: 80px; border-top: 1px solid var(--line); }
+  .item { padding: 4px 14px; cursor: pointer; display: flex; gap: 6px; align-items: baseline; white-space: nowrap; }
+  .item:hover { background: var(--panel2); }
+  .item.sel { background: #2b3550; }
+  .item .nm { overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  .item .k { color: var(--dim); font-family: Consolas, monospace; font-size: 11px; }
+  .badge { font-size: 10px; padding: 0 5px; border-radius: 8px; border: 1px solid var(--line); color: var(--dim); }
+  .badge.ed { color: var(--edit); border-color: #6b5a24; }
+  .badge.hid { color: var(--bad); border-color: #6b2f2f; }
+  .badge.an { color: var(--warn); border-color: #6b5230; }
+  #view { position: relative; min-width: 0; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud { position: absolute; left: 12px; bottom: 10px; color: var(--dim); font-size: 12px; pointer-events: none;
+         text-shadow: 0 1px 2px #000; line-height: 1.5; }
+  #toolbar { position: absolute; left: 12px; top: 10px; display: flex; gap: 6px; }
+  #busy { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+          background: rgba(10, 12, 16, .7); font-size: 15px; }
+  #busy.on { display: flex; }
+  #msg { position: absolute; right: 12px; top: 10px; max-width: 460px; background: var(--panel); border: 1px solid var(--line);
+         border-radius: 8px; padding: 10px 12px; display: none; white-space: pre-wrap; line-height: 1.45; }
+  #msg.on { display: block; } #msg.err { border-color: #7a3434; } #msg.ok { border-color: #2f6b45; }
+  .warn { color: var(--warn); font-size: 12px; margin-top: 6px; }
+  .tabs { display: flex; gap: 4px; }
+  .tabs button { flex: 1; }
+  #sel-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  label.chk { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  details summary { cursor: pointer; color: var(--dim); }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "/lib/three/build/three.module.js",
+    "three/addons/": "/lib/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <header>
+      <h1>Coraline Level Editor</h1>
+      <div class="sub" id="game">Loading...</div>
+    </header>
+    <div class="sec">
+      <div class="row">
+        <select id="level" class="grow"></select>
+        <button id="open" class="primary">Open</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button id="proj-load" class="grow">Load project...</button>
+        <button id="proj-save" class="grow" disabled>Save project...</button>
+      </div>
+    </div>
+    <div class="sec" id="sel-sec">
+      <h2>Selected object</h2>
+      <div id="sel-none" class="dim">Click an object in the view or pick one from the list.</div>
+      <div id="sel-box" style="display:none">
+        <div class="row"><div id="sel-name" class="grow"></div><span class="badge" id="sel-key"></span></div>
+        <div class="dim" id="sel-kind" style="margin:2px 0 8px"></div>
+        <div class="grid3">
+          <label>X</label><input type="number" id="px" step="0.1">
+          <label>Y</label><input type="number" id="py" step="0.1">
+          <label>Z</label><input type="number" id="pz" step="0.1">
+          <label title="Turn (around the up axis)">↻</label><input type="number" id="ry" step="5" title="Turn, degrees">
+          <label title="Tilt forward/back">⤢</label><input type="number" id="rx" step="5" title="Tilt, degrees">
+          <label title="Roll">⟲</label><input type="number" id="rz" step="5" title="Roll, degrees">
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label class="chk"><input type="checkbox" id="hide"> Hidden</label>
+          <span class="grow"></span>
+          <button id="parent" title="Select the object this one is attached to">Parent</button>
+          <button id="focus" title="F">Focus</button>
+          <button id="reset">Reset</button>
+        </div>
+        <div class="warn" id="sel-warn"></div>
+      </div>
+    </div>
+    <div class="sec">
+      <div class="row">
+        <input type="search" id="filter" class="grow" placeholder="Search objects (name or key)">
+      </div>
+      <div class="row" style="margin-top:6px; gap:12px">
+        <label class="chk"><input type="checkbox" id="only-edited"> Edited only</label>
+        <label class="chk"><input type="checkbox" id="show-unplaced"> Script-spawned</label>
+        <span class="grow"></span><span class="dim" id="count"></span>
+      </div>
+    </div>
+    <div id="list"></div>
+    <div class="sec">
+      <h2>Export <span id="edit-count" class="badge ed" style="text-transform:none"></span></h2>
+      <div class="tabs">
+        <button id="m-folder" class="on">Disc folder</button>
+        <button id="m-riivo">Riivolution</button>
+      </div>
+      <div id="x-folder" style="margin-top:8px">
+        <div class="dim">An extracted disc to write the level into (not the game folder above; e.g. the debug mod's CoralineDebug folder).</div>
+        <div class="row" style="margin-top:6px"><input type="text" id="folder" class="grow" placeholder="Extracted disc folder"><button id="folder-pick">...</button></div>
+        <label class="chk" style="margin-top:6px" id="wbfs-row"><input type="checkbox" id="wbfs-on"> Also build a WBFS</label>
+        <div class="row" style="margin-top:6px" id="wbfs-path-row"><input type="text" id="wbfs" class="grow" placeholder="Output .wbfs"><button id="wbfs-pick">...</button></div>
+      </div>
+      <div id="x-riivo" style="margin-top:8px; display:none">
+        <div class="dim">Writes riivolution\coraline_leveledit.xml and its files. Use an SD card root, or Dolphin's Load\Riivolution folder.</div>
+        <div class="row" style="margin-top:6px"><input type="text" id="riivo" class="grow" placeholder="Patch folder"><button id="riivo-pick">...</button></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="reset-all" disabled>Undo all</button>
+        <span class="grow"></span>
+        <button id="export" class="primary" disabled>Export</button>
+      </div>
+    </div>
+  </div>
+  <div id="view">
+    <canvas id="c"></canvas>
+    <div id="toolbar">
+      <button id="undo" title="Ctrl+Z" disabled>Undo</button>
+      <button id="redo" title="Ctrl+Y" disabled>Redo</button>
+      <label class="chk" style="background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:4px 8px">
+        <input type="checkbox" id="snap"> Snap</label>
+      <button id="show-hidden" title="Show hidden objects as ghosts">Show hidden</button>
+      <button id="help-btn">Controls</button>
+    </div>
+    <div id="hud"></div>
+    <div id="msg"></div>
+    <div id="busy">Loading...</div>
+  </div>
+</div>
+<script type="module" src="/editor/editor.js"></script>
+</body>
+</html>

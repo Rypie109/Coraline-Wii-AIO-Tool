@@ -1,0 +1,5 @@
+# The reverse-engineering tools (extract, decompile_scripts, decode_data, inspect_assets,
+# build_names, build_schemas) need only the Python standard library (3.10+).
+# The viewer app and its converters also need:
+numpy
+Pillow

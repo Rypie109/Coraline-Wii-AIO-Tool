@@ -1,0 +1,53 @@
+# ---------------------------------------------------------------------------------------------
+# Nothing from the game, nothing derived from it, and no third-party binaries goes in this repo.
+# Everything below is regenerated locally from your own copy of the disc (see README).
+# ---------------------------------------------------------------------------------------------
+
+# The disc and anything copied from it
+DATA/
+mods/*/
+*.wii
+*.elf
+*.dol
+*.iso
+*.wbfs
+*.rvz
+
+# Outputs of the tools (game content or derived from it)
+extracted/
+decoded/
+decomp/
+scripts_decompiled/
+converted/
+
+# Generated from the disc / ELF: rebuild with tools/build_names.py and tools/elfsyms.py
+tools/hashdb.json
+tools/syms.txt
+
+# IDA: databases, the ELF copy, logs, dumps, and the copied Hex-Rays config
+ida/*.i64
+ida/*.idb
+ida/*.id0
+ida/*.id1
+ida/*.id2
+ida/*.nam
+ida/*.til
+ida/*.log
+ida/out/
+ida/idausr/
+ida/filemap.txt
+
+# Builds: publish the exes as GitHub Release assets instead
+build/venv/
+build/dist/
+build/work/
+build/work_editor/
+build/build_log.txt
+Sharable tool/
+*.zip
+*.exe
+
+# Local
+__pycache__/
+*.pyc
+.claude/

@@ -1,0 +1,8 @@
+AnimTableDesc_ParseXML__FP3XMLPv
+CharacterBlendMaskDesc_XML__FP3XMLPv
+CharacterDesc_XML__FP3XMLPv
+HaloDesc_ParseXML__FP3XMLPv
+MFFontDesc_ParseXML__FP3XMLPv
+RagdollDesc_XML__FP3XMLPv
+SfxBankDesc_ParseXML__FP3XMLPv
+SoundDesc_ParseXML__FP3XMLPv
