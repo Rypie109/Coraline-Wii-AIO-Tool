@@ -235,7 +235,14 @@ Bone fields in types 3 and 4 are byte offsets into the matrix palette (bone × 6
 skin matrix is `M = Skin4Rom.matrix × skinMatrix[i] × bone_i` (row-vector order), transposed for
 GX. Here `skinMatrix` is the array the character passes to `Skin4_New` (*unverified*: presumably
 the inverse bind pose from `BoneArray_MakeInvMtx`). The result is Σ wₖ · (M_bk · p). Output
-vertices replace the mesh positions and normals in vertex order.
+vertices replace the mesh positions and normals in vertex order. In types 5 and 6 the bone byte is
+bone × 4 (the palette is read at `16 × byte`).
+
+A skin's bone numbers follow the skeleton it was built for, which is not always the one `char.ddf`
+lists. `character_dog_02` (type 6) is listed with the dog skeleton `e8d72c96`, but its vertex
+groups match `6e435e38`, another 40-bone dog rig in `l_d3ow` with the same bone types in another
+order. Matching is by group position: the centroid of each bone's vertices against that bone's bind
+position.
 
 ### 3.5 BoneArray (type 12) [`BoneArray_*`, `AnimTableMgr::CreateTranslationTable`]
 
@@ -408,8 +415,8 @@ Layout, big-endian form:
 
 ```
 +0x00  u8[4]  byte 3 = view count V
-+0x04  8 × u32 offsets (relocated at load): two blocks (96 and 32 bytes, not traced), then key lists
-           of cells, instances, collision, meshes, mesh data and textures (u32 keys)
++0x04  8 × u32 offsets (relocated at load): the bounds (96 bytes), a 32-byte block (not traced), then
+           key lists of cells, instances, collision, meshes, mesh data and textures (u32 keys)
 +0x24  6 × { u16 0, u16 count } for those six key lists
 +0x3C  6 × u32 offsets (relocated; all empty on the disc)
 +0x54  u8[4]; u8[4] flags (bit 7 of +0x58 set in the Wii copies)
@@ -417,9 +424,19 @@ Layout, big-endian form:
 +0x6C  V × u32 offsets of view lists, each { u16 count, u16 indices into the grid's instance table }
 ```
 
+The bounds are six planes `{ f32 nx, ny, nz, d }`; a point is inside when `n·p ≤ d` for all six.
+On the disc they are axis-aligned boxes. For example, Day 2 Normal World's garden cell spans
+x −97…96, z −108…55, and the house cells x −177…−159.
+
+The cell key list names the cells loaded together with this one: each house room lists all nine
+house cells. Cells whose lists are all empty only mark out space inside such a group.
+
 The key lists give the streamer every resource the cell needs; their counts equal the level's `_s`
 table sizes. The view lists and the permanent list select which grid instances exist while the
-cell is loaded.
+cell is loaded. In `_s` a level may convert only some of its cells (Day 2 Normal World converts
+one of twelve), so the full set of grid instances per cell comes from the instance key lists of
+the `_c` cells. Almost every placed object of a level belongs to at least one cell; the game draws
+only those of the cell the player is in and of the cells linked to it.
 
 ### 3.12 Areas: AI navigation (stream `_a`) [`AiMapStr`, `MapCellMgr::UpdateInt`, `MapArea_*`]
 
