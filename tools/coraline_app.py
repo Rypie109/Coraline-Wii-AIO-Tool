@@ -31,7 +31,7 @@ if not FROZEN:
 
 APP_NAME = 'Coraline Wii AIO Tool'
 APP_VERSION = '1.0.1'
-CONVERTER_VERSION = 6          # bump when the converters change output in an incompatible way
+CONVERTER_VERSION = 7          # bump when the converters change output in an incompatible way
 MARKERS = ('global/global.wii', 'global/scripts/char.ddf', 'global/a_strm_s.wii')
 APPDIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), '.cache'), 'CoralineViewer')
 LOG_PATH = os.path.join(APPDIR, 'log.txt')

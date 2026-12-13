@@ -416,6 +416,68 @@ def find_character_sources(files, glob_data, chars):
     return found
 
 
+def skin_fit(skin, skel):
+    """How far a skin's bone groups sit from the bones they are bound to: mean distance between the
+    centroid of each bone's (mostly) bound vertices and that bone's bind position, over the model's size.
+    About 0.03-0.06 for a matching skeleton; a skin made for another bone order scores far worse."""
+    bp = np.array([w[3, :3] for w in skel.world_matrices()])
+    P = (np.c_[skin.positions, np.ones(len(skin.positions))] @ skin.matrix)[:, :3]
+    j, w = skin.joints[:, 0], skin.weights[:, 0]
+    if not len(j) or j.max() >= len(bp):
+        return float('inf')
+    errs = [np.linalg.norm(P[(j == b) & (w > 0.5)].mean(0) - bp[b]) for b in set(j[w > 0.5].tolist())]
+    size = np.linalg.norm(P.max(0) - P.min(0))
+    return float(np.mean(errs) / max(size, 1e-6)) if errs else float('inf')
+
+
+def find_skin_skeletons(files, glob_data, chars, src):
+    """char.ddf names the normal dog's skeleton for character_dog_02, but its skin is bound to another
+    40-bone dog rig of its level (6e435e38: the same bone types in another order, a slightly different
+    build), so the dog's clips tore it apart. A character whose skin fits its listed skeleton badly gets
+    'skinSkeleton': the level skeleton the skin was made for (see remap_skin_joints)."""
+    for c in chars:
+        lv = src.get(c['name'])
+        if lv is None:
+            continue
+        L = LevelData(files, lv, glob_data)
+        try:
+            skin = Skin4Rom(L.get(T_SKIN, c['mesh']), c['mesh'])
+            base = skin_fit(skin, BoneArray(L.get(T_BONES, c['skeleton']), c['skeleton']))
+        except Exception:
+            continue
+        if base < 0.1:
+            continue
+        best = (base, c['skeleton'])
+        for k, blob in L.main.get(T_BONES).entries:
+            try:
+                e = skin_fit(skin, BoneArray(blob, k))
+            except Exception:
+                continue
+            if e < best[0]:
+                best = (e, k)
+        if best[1] != c['skeleton'] and best[0] < 0.5 * base:
+            print(f'  {c["name"]}: skin made for skeleton {best[1]:08x} ({best[0]:.3f}), not {c["skeleton"]:08x} '
+                  f'({base:.3f}); rebinding it by bone type', flush=True)
+            c['skinSkeleton'] = best[1]
+
+
+def remap_skin_joints(skin, made_for, target):
+    """Rebinds a skin made for skeleton made_for to the bones of target with the same bone type (walking
+    up made_for's parents for a type target lacks). Vertex positions stay as they are, bound with target's
+    bind pose, so the model keeps its shape and follows target's clips (pivots differ by a few cm)."""
+    by_type = {}
+    for j, b in enumerate(target.bones):
+        by_type.setdefault(b.type, j)
+    remap = []
+    for i in range(len(made_for.bones)):
+        k = i
+        while k is not None and made_for.bones[k].type not in by_type:
+            k = made_for.bones[k].parent
+        remap.append(by_type[made_for.bones[k].type] if k is not None else 0)
+    remap = np.array(remap, np.int32)
+    skin.joints = remap[np.clip(skin.joints, 0, len(remap) - 1)]
+
+
 def all_animations(files, glob_data):
     """[(source label, SkelAnim)] from every animation container on the disc."""
     out = []
@@ -532,9 +594,11 @@ def convert_character(files, out, char, level, anims_for_skel, embed_anims):
     L = LevelData(files, level, glob_data)
     skel = BoneArray(L.get(T_BONES, char['skeleton']), char['skeleton'])
     skin = Skin4Rom(L.get(T_SKIN, char['mesh']), char['mesh'])
+    if char.get('skinSkeleton'):
+        remap_skin_joints(skin, BoneArray(L.get(T_BONES, char['skinSkeleton']), char['skinSkeleton']), skel)
     g = GLTF()
     sb = SceneBuilder(g, L.get, PngCache(), names)
-    sb.min_alpha = 0.6       # the ghost boy is stored fully transparent; the game fades him in from script
+    sb.min_alpha = 1.0       # the ghost boy's body is stored at alpha 0, which no script changes: drawn solid
     root, joints = add_skeleton(g, skel, bnames, root_name=f'{char["name"]}_skeleton')
     sk = g.skin(joints, inverse_bind_matrices(skel, skin), skeleton=root, name=char['name'])
     mesh = sb.mesh(char['mesh'], name=f'{char["name"]}_mesh', skin=skin)
@@ -763,6 +827,7 @@ def run(args):
             else:
                 chars_sel = chars
             src = find_character_sources(files, glob_data, chars)
+            find_skin_skeletons(files, glob_data, chars, src)
             skeletons, skel_level = {}, {}
             for c in chars:
                 lv = src.get(c['name'])

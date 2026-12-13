@@ -71,7 +71,7 @@ class SceneBuilder:
         self.texture_uri = texture_uri  # key -> relative uri when not embedding
         self.tex = {}
         self.mat = {}
-        self.min_alpha = None           # characters: groups stored fully transparent (faded in by script) get this
+        self.min_alpha = None           # characters: groups stored at alpha ~0 (the ghost boy) get this instead
         self.meshes = {}
         self.missing = {'texture': set(), 'mesh': set(), 'meshdata': set()}
         self.stats = {'triangles': 0, 'vertices': 0}
