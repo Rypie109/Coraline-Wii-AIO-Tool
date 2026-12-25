@@ -6,6 +6,7 @@ no game files are included here.
 
 - **Viewer.** Levels (with collision, ambient motion and a walk mode), every in-engine cutscene with
   voice and subtitles, all characters and animations, sounds, movies and textures, in your browser.
+  Everything can be exported from there, including a character with just the animations you pick.
 - **Level editor.** Move, turn and hide the objects placed in any level, then export the result into a
   copy of the disc (for Dolphin or a WBFS) or as a Riivolution patch.
 - **Debug menu mod** (command line). Restores the developers' Debug button and level select, and adds a
@@ -25,6 +26,18 @@ Python needed). The viewer and the editor are in that one exe.
    **Level editor** opens the editor in its own window (Microsoft Edge in app mode, or your browser).
 
 The game folder is only ever read. The viewer's converted files go to `%LOCALAPPDATA%\CoralineViewer`.
+
+### Exporting from the viewer
+
+| Page | What you can save |
+|---|---|
+| Characters | Tick animations in the list and press *Export character + n animations*. You get one `.glb` with the model, skeleton, textures and only those clips, or a zip with one `.glb` per clip. *Idle / walk / run* ticks the basics; filter the list and press *Tick shown* for a group |
+| Levels | *Whole map* and *Collision* at the top; click an object and press *Export* in its panel for just that object |
+| Audio, Textures | A zip of everything the filters leave in view; single files from the `wav` link or by clicking a texture |
+| Video | The movie as `.avi`, or its sound as `.wav` |
+
+Files go to your browser's download folder. In Blender use *File → Import → glTF 2.0*: a character arrives as
+one armature with one NLA track per ticked animation, named as in the game (checked in Blender 3.6, 4.3 and 5.3).
 
 ### Level editor
 

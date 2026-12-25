@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { characterWithClips, extractNode, zipParts, safeName } from './export.js';
 
 const DATA = '../converted/';
 const $ = (id) => document.getElementById(id);
@@ -255,6 +256,7 @@ async function openLevel(rec) {
   progress('Preparing scene…', 1);
   await new Promise((r) => setTimeout(r, 0));
   S.root = gltf.scene; S.kind = 'level';
+  S.nodeIndex = (o) => gltf.parser.associations.get(o)?.nodes;
   prepareMaterials(S.root); applyMaterialOptions(); applyGroupVisibility();
   scene.add(S.root);
   loadSky(rec);
@@ -451,7 +453,7 @@ function isVisible(o) { for (; o; o = o.parent) if (!o.visible) return false; re
 function pick(obj) {
   if (S.pickBox) { scene.remove(S.pickBox); S.pickBox = null; }
   let node = obj;
-  while (node && !(node.userData && node.userData.key)) node = node.parent;
+  while (node && !(node.userData && node.userData.key && node.userData.kind)) node = node.parent;   // meshes carry a key too
   if (!node) { $('info').style.display = 'none'; return; }
   S.pickBox = new THREE.BoxHelper(node, 0xffd166); scene.add(S.pickBox);
   const u = node.userData, wp = node.getWorldPosition(new THREE.Vector3());
@@ -461,9 +463,10 @@ function pick(obj) {
     ['position', `${wp.x.toFixed(2)}, ${wp.y.toFixed(2)}, ${wp.z.toFixed(2)}`]].filter((r) => r[1]);
   const info = $('info');
   info.innerHTML = `<h3>${esc(node.name)}</h3><table>${rows.map((r) => `<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('')}</table>
-    <div style="margin-top:8px;display:flex;gap:6px"><button id="pk-focus">Fly to</button><button id="pk-hide">Hide</button><button id="pk-close">Close</button></div>`;
+    <div style="margin-top:8px;display:flex;gap:6px"><button id="pk-focus">Fly to</button><button id="pk-hide">Hide</button><button id="pk-export" title="Save this object as a .glb file">Export</button><button id="pk-close">Close</button></div>`;
   info.style.display = 'block';
   $('pk-close').onclick = () => pick(null);
+  $('pk-export').onclick = () => exportObject(node);
   $('pk-hide').onclick = () => { node.visible = false; pick(null); };
   $('pk-focus').onclick = () => {
     const b = new THREE.Box3().setFromObject(node), c = b.getCenter(new THREE.Vector3());
@@ -809,7 +812,113 @@ $('tl-range').oninput = () => {
   S.action.time = f * S.clip.duration; S.mixer.update(0);
 };
 
+// ------------------------------------------------------------------ export
+function toast(msg) {
+  progress(msg, 1); clearTimeout(toast.t); toast.t = setTimeout(() => progress(null), 5000);
+}
+
+function saveAs(href, name) {
+  const a = el('a'); a.href = href; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
+function saveBlob(parts, name, type) {
+  const url = URL.createObjectURL(new Blob(parts, { type }));
+  saveAs(url, name); setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function fetchBytes(url) {
+  const r = await fetch(url); if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+let exporting = false;
+async function runExport(label, job) {           // one export at a time; errors are shown, not lost
+  if (exporting) return;
+  exporting = true; clearTimeout(toast.t); progress(label, 0);
+  await sleep(0);
+  try { toast(`Saved ${await job((f) => progress(label, f))}`); } catch (e) { toast(`Export failed: ${e.message || e}`); }
+  exporting = false;
+}
+
+// files: [{ url, name }] fetched a few at a time into one zip
+function exportZip(files, zipName) {
+  return runExport(`Packing ${fmtN(files.length)} files…`, async (step) => {
+    const out = new Array(files.length); let next = 0, done = 0;
+    await Promise.all(Array.from({ length: 8 }, async () => {
+      while (next < files.length) {
+        const i = next++;
+        out[i] = { name: files[i].name, data: await fetchBytes(files[i].url) };
+        step(++done / files.length);
+      }
+    }));
+    saveBlob(zipParts(out), zipName, 'application/zip');
+    return zipName;
+  });
+}
+
+// Ticked clips, kept per skeleton: Coraline's outfits share theirs
+const ticks = new Map();
+const tickedFor = (rec) => { const k = rec.animations || rec.id; if (!ticks.has(k)) ticks.set(k, new Set()); return ticks.get(k); };
+const tickedClips = () => { const t = tickedFor(S.rec); return S.clips.filter((c) => t.has(c.name)).map((c) => c.name); };
+
+function exportCharacter() {
+  const rec = S.rec, names = tickedClips(), base = safeName(rec.id.replace(/^character_/, 'coraline_'));
+  const each = S.exportEach && names.length > 1;
+  return runExport(`Exporting ${charTitle(rec.id)}…`, async (step) => {
+    const [char, anims] = await Promise.all([fetchBytes(DATA + rec.file), names.length && rec.animations ? fetchBytes(DATA + rec.animations) : null]);
+    if (!each) {
+      const name = `${base}${names.length === 1 ? '_' + safeName(names[0]) : ''}.glb`;
+      saveBlob([characterWithClips(char, anims, names)], name, 'model/gltf-binary');
+      return name;
+    }
+    const files = [];
+    for (const n of names) {
+      files.push({ name: `${base}_${safeName(n)}.glb`, data: characterWithClips(char, anims, [n]) });
+      step(files.length / names.length); await sleep(0);
+    }
+    saveBlob(zipParts(files), `${base}_animations.zip`, 'application/zip');
+    return `${base}_animations.zip`;
+  });
+}
+
+function exportObject(node) {
+  const rec = S.rec, index = S.nodeIndex(node), name = `${safeName(rec.id)}_${safeName(node.name)}.glb`;
+  return runExport(`Exporting ${node.name}…`, async () => {
+    if (index == null) throw new Error('this object is not part of the map file');
+    saveBlob([extractNode(await fetchBytes(DATA + rec.file), index)], name, 'model/gltf-binary');
+    return name;
+  });
+}
+
+// The panel above a character's clip list
+function exportPanel(shown) {
+  const box = el('div', 'export'), t = tickedFor(S.rec);
+  const basics = ['idle', 'walk', 'run'].map((k) => pickClip(S.clips, k)).filter(Boolean);
+  const row = el('div', 'row'), hint = el('div', 'hint');
+  const btn = (label, title, fn) => { const b = el('button', null, label); b.title = title; b.onclick = () => { const y = $('list').scrollTop; fn(); renderList(); $('list').scrollTop = y; }; row.append(b); return b; };
+  if (basics.length) btn('Idle / walk / run', `Tick only ${basics.map((c) => c.name).join(', ')}`, () => { t.clear(); basics.forEach((c) => t.add(c.name)); });
+  btn($('search').value.trim() ? 'Tick shown' : 'Tick all', 'Tick every animation in the list below', () => shown.forEach((c) => t.add(c.name)));
+  btn('None', 'Untick everything', () => t.clear());
+  const mode = select({ one: 'All in one .glb', each: 'One .glb per animation (.zip)' }, S.exportEach ? 'each' : 'one', (v) => { S.exportEach = v === 'each'; });
+  const go = el('button', 'primary'); go.onclick = exportCharacter;
+  box.refresh = () => {
+    const names = tickedClips(), n = names.length;
+    hint.textContent = !n ? 'Tick the animations to include. Click a name to preview it.'
+      : `Ticked: ${names.slice(0, 5).join(', ')}${n > 5 ? ` and ${n - 5} more` : ''}`;
+    hint.title = names.join('\n');
+    go.textContent = n ? `Export character + ${n} animation${n > 1 ? 's' : ''}` : 'Export character without animations';
+    mode.disabled = n < 2;
+  };
+  box.append(el('div', 'h', 'Export'), hint, row, mode, go);
+  box.refresh();
+  return box;
+}
+
 // ------------------------------------------------------------------ textures
+const shownTextures = () => {
+  const q = $('search').value.trim().toLowerCase();
+  return S.texIndex.filter((t) => t.file && (!q || `${t.key} ${t.name || ''} ${t.source}`.toLowerCase().includes(q)));
+};
+
 async function openTextures(folderRec) {
   clearScene(); setView('tex'); S.rec = folderRec; S.texFolder = folderRec.folder;
   $('texgrid').innerHTML = '';
@@ -820,12 +929,11 @@ async function openTextures(folderRec) {
 }
 
 function renderTextures() {
-  const q = $('search').value.trim().toLowerCase();
   const grid = $('texgrid'); grid.innerHTML = '';
   const frag = document.createDocumentFragment();
-  for (const t of S.texIndex) {
-    if (!t.file) continue;
-    if (q && !(`${t.key} ${t.name || ''} ${t.source}`.toLowerCase().includes(q))) continue;
+  const shown = shownTextures();
+  updateZipButton(shown.length);
+  for (const t of shown) {
     const tile = el('div', 'tile');
     const box = el('div', 'img'); const img = el('img'); img.loading = 'lazy'; img.alt = t.key;
     img.src = `${DATA}textures/${S.texFolder}/${t.file}`; box.appendChild(img); tile.appendChild(box);
@@ -861,18 +969,20 @@ async function openAudio(rec) {
   updateHelp();
 }
 
-function renderAudio() {
+function shownSounds() {
   const q = $('search').value.trim().toLowerCase();
   const kind = S.audioKind || 'all', lang = S.audioLang || 'all';
+  return S.audioIndex.filter((r) => !r.error && (kind === 'all' || r.kind === kind) &&
+    (r.kind !== 'voice' || lang === 'all' || r.language === lang) &&
+    (!q || `${r.name} ${r.bank} ${r.subtitle || ''}`.toLowerCase().includes(q)));
+}
+
+function renderAudio() {
   const box = $('audioview'); box.innerHTML = '';
   const frag = document.createDocumentFragment();
-  let n = 0;
-  for (const r of S.audioIndex) {
-    if (r.error) continue;
-    if (kind !== 'all' && r.kind !== kind) continue;
-    if (r.kind === 'voice' && lang !== 'all' && r.language !== lang) continue;
-    if (q && !`${r.name} ${r.bank} ${r.subtitle || ''}`.toLowerCase().includes(q)) continue;
-    if (++n > 1500) break;
+  const shown = shownSounds();
+  updateZipButton(shown.length);
+  for (const r of shown.slice(0, 1500)) {
     const row = el('div', 'snd');
     const b = el('button', null, '▶');
     b.onclick = () => {
@@ -1328,6 +1438,21 @@ function select(options, value, onchange) {
   return s;
 }
 
+// Texture and sound pages: a button that saves everything the filters leave in view
+function zipButton(what, onclick) {
+  const b = el('button', 'primary'); b.id = 'zip-btn'; b.dataset.what = what; b.onclick = onclick;
+  b.title = 'Saves everything listed below; use the filters to narrow it down'; return b;
+}
+function updateZipButton(n) {
+  const b = $('zip-btn'); if (!b) return;
+  b.textContent = `Export ${fmtN(n)} ${b.dataset.what}${n === 1 ? '' : 's'} (.zip)`; b.disabled = !n;
+}
+function exportGroup(...buttons) {
+  const g = el('div', 'grp'); g.append(el('span', 'lbl', 'Export'));
+  for (const [label, title, fn] of buttons) { const b = el('button', null, label); b.title = title; b.onclick = fn; g.append(b); }
+  return g;
+}
+
 function buildToolbar() {
   const tb = $('toolbar'); tb.innerHTML = '';
   if (S.kind === 'level') {
@@ -1341,6 +1466,12 @@ function buildToolbar() {
       toggle('All object tracks (debug)', 'alltracks', applyObjectAnims));
     const g2 = el('div', 'grp'); const b = el('button', null, 'Reset view'); b.onclick = () => { if (S.cut) S.opts.cutcam = false; stopWalk(); frameLevel(); buildToolbar(); }; g2.append(b);
     tb.append(g, g2);
+    if (!S.cut) {
+      const rec = S.rec, base = safeName(`${rec.id} ${rec.title}`);
+      const files = [['Whole map', 'The map with its textures and object animations, as one .glb file', () => saveAs(DATA + rec.file, `${base}.glb`)]];
+      if (rec.collision) files.push(['Collision', 'The invisible collision shapes, as a .glb file', () => saveAs(DATA + rec.collision.file, `${base} collision.glb`)]);
+      tb.append(exportGroup(...files));
+    }
     if (!S.cut) {                                  // walk around as any character
       const g4 = el('div', 'grp walk');
       const ids = (S.catalog.characters || []).map((c) => c.id)
@@ -1372,11 +1503,18 @@ function buildToolbar() {
   } else if (S.tab === 'audio' && S.audioFolder) {
     const g = el('div', 'grp');
     g.append(select({ all: 'All kinds', music: 'Music', voice: 'Voice', effects: 'Effects' }, S.audioKind || 'all', (v) => { S.audioKind = v; renderAudio(); }),
-      select({ all: 'All languages', ...LANGS }, S.audioLang || 'eng', (v) => { S.audioLang = v; renderAudio(); }));
+      select({ all: 'All languages', ...LANGS }, S.audioLang || 'eng', (v) => { S.audioLang = v; renderAudio(); }),
+      zipButton('sound', () => exportZip(shownSounds().map((r) => ({ url: `${DATA}audio/${S.audioFolder}/${r.file}`, name: r.file })), `coraline_${S.audioFolder}_sounds.zip`)));
     tb.append(g);
   } else if (S.tab === 'textures' && S.texFolder) {
-    const g = el('div', 'grp'); g.append(el('span', null, `<span style="padding:4px 6px;display:inline-block">${esc(S.texFolder)} — click a texture for details</span>`));
+    const g = el('div', 'grp'); g.append(el('span', null, `<span style="padding:4px 6px;display:inline-block">${esc(S.texFolder)} — click a texture for details</span>`),
+      zipButton('texture', () => exportZip(shownTextures().map((t) => ({ url: `${DATA}textures/${S.texFolder}/${t.file}`, name: t.file })), `coraline_${S.texFolder}_textures.zip`)));
     tb.append(g);
+  } else if (S.tab === 'video' && V.rec) {
+    const rec = V.rec, base = safeName(rec.id.replace(/^fmv[^/]*\//, '').replace(/.*\//, '') + (rec.language === 'english' ? '' : `_${rec.language}`));
+    const files = [['Video (.avi)', 'The movie with its sound', () => saveAs(DATA + 'video/' + rec.file, `${base}.avi`)]];
+    if (rec.audioFile) files.push(['Sound only (.wav)', 'Just the soundtrack', () => saveAs(DATA + 'video/' + rec.audioFile, `${base}.wav`)]);
+    tb.append(exportGroup(...files));
   }
 }
 
@@ -1389,8 +1527,8 @@ function updateHelp() {
       `<b>Camera</b>: drag · zoom: wheel · <kbd>Esc</kbd> stop walking` +
       (!c.walk && !c.run ? `<br><i>${esc(charTitle(W.charId))} has no walk animation, so it glides</i>` : !c.run ? `<br><i>No run animation: running speeds up the walk</i>` : '');
   }
-  else if (S.kind === 'level') h.innerHTML = `<b>Walk around</b>: pick a character at the top · <b>Fly</b>: <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>E</kbd>/<kbd>Q</kbd> up/down · <kbd>Shift</kbd> fast<br><b>Look</b>: drag · <b>Speed</b>: wheel (${fly.speed.toFixed(1)}/s)<br><b>Inspect</b>: click an object · <b>Scenes</b>: list on the left`;
-  else if (S.kind === 'character') h.innerHTML = `<b>Orbit</b>: left drag · <b>Pan</b>: right drag · <b>Zoom</b>: wheel<br>Pick a clip on the left to play it`;
+  else if (S.kind === 'level') h.innerHTML = `<b>Walk around</b>: pick a character at the top · <b>Fly</b>: <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>E</kbd>/<kbd>Q</kbd> up/down · <kbd>Shift</kbd> fast<br><b>Look</b>: drag · <b>Speed</b>: wheel (${fly.speed.toFixed(1)}/s)<br><b>Inspect / export</b>: click an object · <b>Scenes</b>: list on the left`;
+  else if (S.kind === 'character') h.innerHTML = `<b>Orbit</b>: left drag · <b>Pan</b>: right drag · <b>Zoom</b>: wheel<br>Click a clip to play it, tick clips to export them`;
   else h.innerHTML = '';
   h.style.display = h.innerHTML ? 'block' : 'none';
 }
@@ -1429,11 +1567,16 @@ function renderList() {
       list.appendChild(el('div', 'sect', `${esc(S.rec.id)} — ${S.clips.length} clips`));
       const back = add('← All characters', null, () => { clearScene(); renderList(); $('empty').style.display = 'block'; });
       back.style.color = 'var(--accent)';
-      for (const c of S.clips) {
-        if (q && !c.name.toLowerCase().includes(q)) continue;
+      const shown = S.clips.filter((c) => !q || c.name.toLowerCase().includes(q)), t = tickedFor(S.rec);
+      const panel = exportPanel(shown); list.appendChild(panel);
+      for (const c of shown) {
         const src = (c.userData && c.userData.source) || '';
         const it = add(c.name, `${c.duration.toFixed(2)} s${src ? ' · ' + esc(src) : ''}`, () => playClip(c), S.clip === c, 'clip');
         it.dataset.name = c.name;
+        const cb = el('input'); cb.type = 'checkbox'; cb.checked = t.has(c.name); cb.title = 'Include in the export';
+        cb.onclick = (e) => e.stopPropagation();
+        cb.onchange = () => { if (cb.checked) t.add(c.name); else t.delete(c.name); panel.refresh(); };
+        it.prepend(cb);
       }
     } else {
       for (const r of cat.characters || []) {
@@ -1586,5 +1729,5 @@ async function init() {
   }
 }
 init();
-window.__viewer = { S, W, THREE, scene, camera, renderer, fly, openLevel, openCharacter, playClip, playCutscene, seekCutscene, V, startWalk, stopWalk };
+window.__viewer = { exportCharacter, exportObject, tickedFor, S, W, THREE, scene, camera, renderer, fly, openLevel, openCharacter, playClip, playCutscene, seekCutscene, V, startWalk, stopWalk };
 window.addEventListener('hashchange', () => location.reload());
