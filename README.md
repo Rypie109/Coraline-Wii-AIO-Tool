@@ -181,7 +181,7 @@ In a level, *Explore as* picks any character the game has and *Walk around* drop
 | Folder | Contents |
 |---|---|
 | `levels/<level>.glb` | Every placed object of the level (grid instances, their children, gameplay objects, plus script-spawned objects in an `unplaced_objects` group), textured, with the baked vertex lighting. Node extras carry the instance key, type, archetype and mesh keys. Moving objects carry their position/rotation/scale tracks as `object:<name>` animations |
-| `levels/<level>_sky.glb` | The level's sky dome (the mesh `world:changeskybox` sets, else the level's dome-shaped mesh), drawn around the camera behind everything. 9 of the 13 levels have one |
+| `levels/<level>_sky.glb` | The level's sky dome (the mesh `world:changeskybox` sets, else the level's dome-shaped mesh), drawn around the camera behind everything. 9 of the 13 levels have one; a further sky the scripts switch to is `<level>_sky_<key>.glb` (`l_d4ow` has one, for the crawl and climb) |
 | `levels/<level>_collision.glb` | The Havok collision (ICS) shapes in the same hierarchy: convex hulls in blue, triangle meshes in orange |
 | `characters/<character>.glb` | All 44 characters from `char.ddf`: skinned mesh and skeleton in bind pose |
 | `animations/<skeleton>.glb` | The skeleton plus every clip that drives it (about 600 clips over 36 skeletons). Bones are named by bone type, so the clips bind by name to the matching character; clip extras list the SkelAnim keys they came from |

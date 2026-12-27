@@ -193,24 +193,30 @@ def map_cells(files, level):
     return {'cells': cells, 'objectSets': sets}
 
 
-def level_sky(files, L, level):
-    """The level's sky dome mesh (Skydome: drawn around the camera behind everything): the first
-    world:changeskybox() in the level's own script, else a dome-shaped mesh of the level (radius ~1000)."""
+def level_skies(files, L, level):
+    """The level's sky dome meshes (Skydome: drawn around the camera behind everything), the one it starts
+    with first: every world:changeskybox() in the level's scripts, else a dome-shaped mesh of the level
+    (radius ~1000). Keys whose mesh is not on the disc (dae22221 in l_d4ow) are left out."""
     from coraline.dscript import Script
-    p = os.path.join(files, level, 'scripts', f'{level}.ds')
-    if os.path.exists(p):
+    folder = os.path.join(files, level, 'scripts')
+    scripts = sorted(f for f in os.listdir(folder) if f.lower().endswith('.ds')) if os.path.isdir(folder) else []
+    scripts.sort(key=lambda f: f.lower() != f'{level}.ds')              # the level's own script first
+    want, found = hashes.crc('changeskybox'), []
+    for f in scripts:
         try:
-            sc = Script(open(p, 'rb').read())
-            want = hashes.crc('changeskybox')
+            sc = Script(open(os.path.join(folder, f), 'rb').read())
             for fn in sc.funcs:
                 ins = fn.ins
                 for i, x in enumerate(ins):
                     if x.ext and want in x.ext:                           # world.changeskybox(...)
                         for y in ins[i - 6 if i > 6 else 0:i + 8]:
                             if y.op == 5 and y.ext and L.get(T_MESH, y.ext[0]):
-                                return y.ext[0]
+                                if y.ext[0] not in found: found.append(y.ext[0])
+                                break
         except Exception:
-            pass
+            continue
+    if found:
+        return found
     from coraline.assets import Mesh3d, Mesh3dData
     for k, b in L.streams[T_MESH].entries:
         try:
@@ -223,10 +229,29 @@ def level_sky(files, L, level):
                 continue
             r = np.linalg.norm(p, axis=1)
             if r.min() > 400 and r.max() > 800 and np.abs(p.mean(0)[[0, 2]]).max() < 200:
-                return k
+                return [k]
         except Exception:
             continue
-    return None
+    return []
+
+
+def write_skies(files, out, L, level, names):
+    """levels/<level>_sky.glb is the sky the level starts with; any further one gets its key in the name."""
+    os.makedirs(os.path.join(out, 'levels'), exist_ok=True)
+    recs = []
+    for sky in level_skies(files, L, level):
+        gs = GLTF()
+        mi = SceneBuilder(gs, L.get, PngCache(), names).mesh(sky, name=f'sky_{sky:08x}')
+        if mi is None:
+            continue
+        gs.node(name=f'{level}_sky', mesh=mi, root=True, extras={'sky': hexkey(sky)})
+        file = f'levels/{level}_sky{"_" + hexkey(sky) if recs else ""}.glb'
+        recs.append({'file': file, 'key': hexkey(sky), 'bytes': gs.write_glb(os.path.join(out, file))})
+    return recs
+
+
+def convert_skies(files, out, level):
+    return level, write_skies(files, out, LevelData(files, level, GlobalData(files)), level, Names(load_db()))
 
 
 def convert_level(files, out, level):
@@ -364,16 +389,7 @@ def convert_level(files, out, level):
     for nm, chans, dur, key in obj_anims:
         g.animation(f'object:{nm}', chans, extras={'object': hexkey(key), 'duration': dur[0], 'start': round(dur[1], 4)})
     os.makedirs(os.path.join(out, 'levels'), exist_ok=True)
-    sky = level_sky(files, L, level)
-    sky_info = None
-    if sky:
-        gs = GLTF()
-        ssb = SceneBuilder(gs, L.get, PngCache(), names)
-        mi = ssb.mesh(sky, name=f'sky_{sky:08x}')
-        if mi is not None:
-            gs.node(name=f'{level}_sky', mesh=mi, root=True, extras={'sky': hexkey(sky)})
-            sky_info = {'file': f'levels/{level}_sky.glb', 'key': hexkey(sky),
-                        'bytes': gs.write_glb(os.path.join(out, 'levels', f'{level}_sky.glb'))}
+    skies = write_skies(files, out, L, level, names)
     path = os.path.join(out, 'levels', f'{level}.glb')
     size = g.write_glb(path)
     csize = gc.write_glb(os.path.join(out, 'levels', f'{level}_collision.glb'))
@@ -382,7 +398,7 @@ def convert_level(files, out, level):
             'materials': len(g.j['materials']), 'textures': len(g.j['textures']),
             'triangles': sb.stats['triangles'], 'objectAnimations': len(obj_anims),
             'collision': {'file': f'levels/{level}_collision.glb', 'bytes': csize, 'triangles': col_tris[0]},
-            'sky': sky_info, 'cellListed': None if listed is None else len(listed),
+            'sky': skies[0] if skies else None, 'skies': skies, 'cellListed': None if listed is None else len(listed),
             'missing': {k: [hexkey(x) for x in sorted(v)] for k, v in sb.missing.items() if v},
             'missingInstances': [hexkey(x) for x in sorted(missing_inst)], 'seconds': round(time.time() - t0, 1)}
     return info
@@ -817,6 +833,9 @@ def run(args):
         if 'levels' in parts:
             for lv in levels:
                 futs[ex.submit(convert_level, files, out, lv)] = ('level', lv)
+        if 'skies' in parts:                    # only the sky domes, for files converted before 'skies' existed
+            for lv in levels:
+                futs[ex.submit(convert_skies, files, out, lv)] = ('skies', lv)
         char_futs = {}
         if parts & {'characters', 'animations', 'scenes'}:
             glob_data = GlobalData(files)
@@ -881,6 +900,10 @@ def run(args):
                 print(f'level {name}: {r["instances"]} objects, {r["meshes"]} meshes, {r["triangles"]} tris, '
                       f'{r["textures"]} textures, {r["bytes"] / 1e6:.1f} MB, {r["seconds"]}s'
                       + (f', missing {sum(len(v) for v in r["missing"].values())}' if r['missing'] else ''), flush=True)
+            elif kind == 'skies':
+                for rec in catalog['levels']:
+                    if rec['id'] == r[0]: rec['sky'], rec['skies'] = (r[1][0] if r[1] else None), r[1]
+                print(f'skies {name}: {len(r[1])}', flush=True)
             elif kind == 'scenes':
                 scn_recs.append(r)
                 print(f'scenes {name}: {r["scenes"]} scenes, {r["actors"]} actors, voice {r["voiceTimed"]}/{r["voice"]} timed, '
@@ -907,8 +930,9 @@ def run(args):
         a = lib.get(r.get('animations'))
         r['clipCount'] = len(a['clips']) if a else 0
         if not a: r['animations'] = None
-    with open(cat_path, 'w', encoding='utf-8') as fh:
+    with open(cat_path + '.tmp', 'w', encoding='utf-8') as fh:
         json.dump(catalog, fh, indent=1)
+    os.replace(cat_path + '.tmp', cat_path)     # an interrupted run never leaves half a catalog
     print(f'done in {time.time() - t0:.0f}s -> {out}')
 
 

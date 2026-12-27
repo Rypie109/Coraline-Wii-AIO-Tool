@@ -30,13 +30,13 @@ if not FROZEN:
     sys.path.insert(0, HERE)
 
 APP_NAME = 'Coraline Wii AIO Tool'
-APP_VERSION = '1.1.1'
+APP_VERSION = '1.1.2'
 CONVERTER_VERSION = 7          # bump when the converters change output in an incompatible way
 MARKERS = ('global/global.wii', 'global/scripts/char.ddf', 'global/a_strm_s.wii')
 APPDIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), '.cache'), 'CoralineViewer')
 LOG_PATH = os.path.join(APPDIR, 'log.txt')
 # what each stage needs on disk, roughly (bytes)
-STAGE_SIZE = {'assets': 0.75e9, 'media': 0.25e9, 'video': 1.9e9}
+STAGE_SIZE = {'assets': 0.75e9, 'skies': 1e6, 'media': 0.25e9, 'video': 1.9e9}
 # top-level entries the converters create in a cache folder (a rebuild or delete removes only these)
 OUTPUTS = ('animations', 'audio', 'characters', 'levels', 'scenes', 'system', 'textures', 'video',
            'catalog.json', 'cache_info.json')
@@ -180,6 +180,7 @@ def run_converter(name, args):
 class Job:
     """Runs the converters in the background and tracks progress for /api/status."""
     STAGES = [('assets', 'Levels, characters, animations, scenes and textures'),
+              ('skies', 'Skies'),              # part of 'assets'; run alone on files converted before 1.1.2
               ('media', 'Audio and system files'),
               ('video', 'Movies')]
 
@@ -201,10 +202,11 @@ class Job:
             self.stages_done = list(st.get('stages', []))
 
     def wanted(self):
-        return ['assets', 'media'] + (['video'] if self.video else [])
+        return ['assets', 'skies', 'media'] + (['video'] if self.video else [])
 
     def remaining(self):
-        return [s for s in self.wanted() if s not in self.stages_done]
+        return [s for s in self.wanted() if s not in self.stages_done
+                and not (s == 'skies' and 'assets' not in self.stages_done)]
 
     def bytes_needed(self):
         return sum(STAGE_SIZE[s] for s in self.remaining())
@@ -215,10 +217,13 @@ class Job:
                     'stageIndex': (self.todo.index(self.stage) + 1) if self.stage in self.todo else 0,
                     'stageCount': len(self.todo),
                     'done': self.done, 'total': self.total, 'stagesDone': list(self.stages_done),
-                    'assetsReady': 'assets' in self.stages_done, 'video': self.video,
+                    'assetsReady': 'assets' in self.stages_done and not self.adding_skies(), 'video': self.video,
                     'log': self.log[-8:], 'error': self.error,
                     'elapsed': round(time.time() - self.started, 1) if self.started else 0,
                     'game': self.game, 'cache': self.cache}
+
+    def adding_skies(self):
+        return self.state == 'running' and 'skies' in self.todo and 'skies' not in self.stages_done
 
     def stamp_path(self):
         return os.path.join(self.cache, 'cache_info.json')
@@ -276,6 +281,7 @@ class Job:
                 self.run_stage(stage)
                 with self.lock:
                     self.stages_done.append(stage)
+                    if stage == 'assets': self.stages_done.append('skies')
                 self.write_stamp()
             with self.lock:
                 self.state, self.stage = 'ready', None
@@ -301,6 +307,9 @@ class Job:
         if stage == 'assets':
             cmd = converter_cmd('assets', [self.game, self.cache])
             total = 3 * levels + 1 + counts['chars'] + counts['libs']
+        elif stage == 'skies':
+            cmd = converter_cmd('assets', [self.game, self.cache, '--only', 'skies'])
+            total = levels
         elif stage == 'media':
             cmd = converter_cmd('media', [self.game, self.cache, '--only', 'audio,system'])
             total = 1 + sum(1 for _ in self.fsb_banks())
@@ -326,7 +335,7 @@ class Job:
                 if m: counts['libs'] = len(m.group(1).split(','))
                 if stage == 'assets':
                     self.total = 3 * levels + 1 + counts['chars'] + counts['libs']
-                if re.match(r'(textures|level|character|animations|scenes|audio|video|system files) ', line):
+                if re.match(r'(textures|level|skies|character|animations|scenes|audio|video|system files) ', line):
                     self.done = min(self.total, self.done + 1)
                 if line.startswith('FAILED'):
                     self.log.append('(a part failed; the rest continues)')
@@ -728,6 +737,8 @@ def run_gui(a):
             if s['assetsReady']:
                 detail_lbl.configure(text='Levels, characters and cutscenes are ready to view. '
                                           f'{"Movies are" if s["stage"] == "video" else "Sounds and movies are"} still converting in the background.')
+            elif 'assets' in s['stagesDone']:
+                detail_lbl.configure(text='Adding the skies that are new in this version to your converted files. This takes a few seconds.')
             else:
                 detail_lbl.configure(text='This happens once and takes about two minutes. You can open the viewer now; '
                                           'it shows the progress and starts as soon as the levels are ready.')

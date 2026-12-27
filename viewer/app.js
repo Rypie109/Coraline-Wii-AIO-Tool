@@ -156,6 +156,7 @@ function clearScene() {
   if (S.root) { scene.remove(S.root); if (S.kind === 'level') disposeTree(S.root); }   // characters share cached GPU data
   for (const k of ['skelHelper', 'grid', 'pickBox', 'placed', 'collision']) if (S[k]) { scene.remove(S[k]); S[k] = null; }
   if (S.sky) { skyScene.remove(S.sky); S.sky = null; }
+  S.skyRec = null;
   S.root = null; S.kind = null; S.mixer = null; S.action = null; S.clips = []; S.clip = null; S.picked = null;
   S.levelDoc = null; S.objActions = [];
   $('info').style.display = 'none'; $('timeline').style.display = 'none'; $('stats').textContent = '';
@@ -259,7 +260,7 @@ async function openLevel(rec) {
   S.nodeIndex = (o) => gltf.parser.associations.get(o)?.nodes;
   prepareMaterials(S.root); applyMaterialOptions(); applyGroupVisibility();
   scene.add(S.root);
-  loadSky(rec);
+  loadSky(rec, skiesOf(rec)[0]);
   scene.background = new THREE.Color(0x10131a);
   orbit.enabled = false; fly.enabled = true;
   S.mixer = new THREE.AnimationMixer(S.root);
@@ -422,10 +423,15 @@ function applyFog() {
 
 // The game's sky (Skydome): a mesh drawn around the camera behind everything, without depth. Shown in
 // cutscenes, and in free flight when "Sky and fog" is on.
-async function loadSky(rec) {
-  if (!rec.sky) return;
-  const g = await loadGLB(DATA + rec.sky.file).catch(() => null);
-  if (!g || S.rec !== rec) return;
+// Most levels have one; Day 4's Other World changes to a plain dark one for the crawl and the climb.
+const SKY_NAMES = { '10b154aa': 'Night sky', a103e366: 'Crawl and climb sky' };
+const skiesOf = (rec) => rec.skies || (rec.sky ? [rec.sky] : []);
+async function loadSky(rec, sky) {
+  if (!sky) return;
+  S.skyRec = sky;
+  const g = await loadGLB(DATA + sky.file).catch(() => null);
+  if (!g || S.rec !== rec || S.skyRec !== sky) return;
+  if (S.sky) { skyScene.remove(S.sky); disposeTree(S.sky); }
   S.sky = g.scene; S.sky.name = 'sky';
   prepareMaterials(S.sky);
   S.sky.traverse((o) => {                       // drawn in its own pass before the level (see the render loop)
@@ -1474,10 +1480,19 @@ function buildToolbar() {
       toggle('All object tracks (debug)', 'alltracks', applyObjectAnims));
     const g2 = el('div', 'grp'); const b = el('button', null, 'Reset view'); b.onclick = () => { if (S.cut) S.opts.cutcam = false; stopWalk(); frameLevel(); buildToolbar(); }; g2.append(b);
     tb.append(g, g2);
+    const skies = skiesOf(S.rec);
+    if (skies.length > 1) {                        // picking one also shows it
+      const gs = el('div', 'grp');
+      const sel = select(Object.fromEntries(skies.map((s) => [`sky_${s.key}`, SKY_NAMES[s.key] || s.key])), `sky_${(S.skyRec || skies[0]).key}`, (v) => {
+        S.opts.skyfree = true; loadSky(S.rec, skies.find((s) => `sky_${s.key}` === v)); applyGroupVisibility(); buildToolbar(); });
+      sel.id = 'sky-select'; sel.title = 'The game switches between these skies in this level';
+      gs.append(el('span', 'lbl', 'Sky'), sel); tb.append(gs);
+    }
     if (!S.cut) {
       const rec = S.rec, base = safeName(`${rec.id} ${rec.title}`);
       const files = [['Whole map', 'The map with its textures and object animations, as one .glb file', () => saveAs(DATA + rec.file, `${base}.glb`)]];
       if (rec.collision) files.push(['Collision', 'The invisible collision shapes, as a .glb file', () => saveAs(DATA + rec.collision.file, `${base} collision.glb`)]);
+      if (S.skyRec) files.push(['Sky', 'The sky dome with its textures, as a .glb file', () => saveAs(DATA + S.skyRec.file, `${base} ${skiesOf(rec).length > 1 ? SKY_NAMES[S.skyRec.key] || `sky ${S.skyRec.key}` : 'sky'}.glb`)]);
       tb.append(exportGroup(...files));
     }
     if (!S.cut) {                                  // walk around as any character
