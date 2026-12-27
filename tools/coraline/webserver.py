@@ -1,5 +1,5 @@
 """Small local web server for the viewer: URL-prefix mounts, HTTP Range (needed to seek audio),
-correct MIME types, and an optional JSON status endpoint."""
+correct MIME types, and optional JSON endpoints (status out, crash reports in)."""
 import os, json, posixpath, urllib.parse, functools
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
@@ -10,10 +10,12 @@ MIME = {'.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'applicati
 
 
 class Handler(SimpleHTTPRequestHandler):
-    """mounts: [(url prefix, directory)], longest prefix first; status: callable -> dict for /api/status."""
+    """mounts: [(url prefix, directory)], longest prefix first; status: callable -> dict for /api/status;
+    crash: callable(dict) for reports posted to /api/crash by the viewer page."""
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, **MIME}
     mounts = []
     status = None
+    crash = None
     index = '/viewer/index.html'
 
     def log_message(self, fmt, *args):
@@ -35,6 +37,21 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers(); self.wfile.write(body); return
         return super().do_GET()
+
+    def do_POST(self):
+        # only the viewer's own page may write: other websites send their own Origin
+        host = self.headers.get('Host', '')
+        own = host.rsplit(':', 1)[0] in ('127.0.0.1', 'localhost') and self.headers.get('Origin') == f'http://{host}'
+        n = int(self.headers['Content-Length']) if (self.headers.get('Content-Length') or '').isdigit() else -1
+        code = 404 if self.path != '/api/crash' or self.crash is None else 403 if not own else 413 if not 0 <= n <= 65536 else 204
+        if code == 204:
+            try:
+                self.crash(json.loads(self.rfile.read(n)))
+            except ValueError:
+                code = 400
+        else:
+            self.close_connection = True                       # the body was not read
+        self.send_response(code); self.send_header('Content-Length', '0'); self.end_headers()
 
     def translate_path(self, path):
         path = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
@@ -89,10 +106,11 @@ class Handler(SimpleHTTPRequestHandler):
             pass
 
 
-def make_server(port, mounts, status=None, host='127.0.0.1', tries=20):
+def make_server(port, mounts, status=None, host='127.0.0.1', tries=20, crash=None):
     """Starts on the first free port from `port`. Returns (server, port)."""
     mounts = sorted(mounts, key=lambda m: -len(m[0]))
-    cls = type('MountedHandler', (Handler,), {'mounts': mounts, 'status': staticmethod(status) if status else None})
+    cls = type('MountedHandler', (Handler,), {'mounts': mounts, 'status': staticmethod(status) if status else None,
+                                           'crash': staticmethod(crash) if crash else None})
     last = None
     for p in range(port, port + tries):
         try:

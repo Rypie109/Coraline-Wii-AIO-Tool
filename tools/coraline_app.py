@@ -30,17 +30,20 @@ if not FROZEN:
     sys.path.insert(0, HERE)
 
 APP_NAME = 'Coraline Wii AIO Tool'
-APP_VERSION = '1.1.2'
+APP_VERSION = '1.1.3'
 CONVERTER_VERSION = 7          # bump when the converters change output in an incompatible way
 MARKERS = ('global/global.wii', 'global/scripts/char.ddf', 'global/a_strm_s.wii')
 APPDIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), '.cache'), 'CoralineViewer')
-LOG_PATH = os.path.join(APPDIR, 'log.txt')
+LOG_PATH = os.path.join(APPDIR, 'log.txt')            # what the converter did; starts afresh on every run
 # what each stage needs on disk, roughly (bytes)
 STAGE_SIZE = {'assets': 0.75e9, 'skies': 1e6, 'media': 0.25e9, 'video': 1.9e9}
 # top-level entries the converters create in a cache folder (a rebuild or delete removes only these)
 OUTPUTS = ('animations', 'audio', 'characters', 'levels', 'scenes', 'system', 'textures', 'video',
            'catalog.json', 'cache_info.json')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+from coraline.crashlog import CrashLog
+CRASH = CrashLog(APPDIR, f'{APP_NAME} {APP_VERSION}')   # crash_log.txt, kept between runs
 
 
 # ============================================================================ helpers
@@ -293,6 +296,8 @@ class Job:
                     self.state, self.error = 'error', str(e)
                 self.stage = None
             self.write_log(f'stopped: {e}' if self.cancelled else traceback.format_exc())
+            if not self.cancelled:
+                CRASH.add('The conversion failed', traceback.format_exc() + '\nLast lines of the converter:\n' + '\n'.join(self.log[-20:]))
 
     def write_log(self, line):
         try:
@@ -363,7 +368,7 @@ class Controller:
         self.job, self.game, self.title = None, None, None
         self.generation = int(time.time() * 1000)
         self.srv, self.port = make_server(port, [('/viewer', VIEWER_DIR), ('/converted', os.path.join(APPDIR, '.none'))],
-                                          status=self.status)
+                                          status=self.status, crash=CRASH.page_message)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
     @property
@@ -412,6 +417,7 @@ class Controller:
             pass
 
     def shutdown(self):
+        CRASH.close()
         if self.job:
             self.job.cancel()
         try:
@@ -460,8 +466,8 @@ def run_gui(a):
     def fail(msg):
         messagebox.showerror(APP_NAME, msg, parent=root)
 
-    root.report_callback_exception = lambda *exc: (Job.write_log(None, ''.join(traceback.format_exception(*exc))),
-                                                    fail('Something went wrong:\n\n' + str(exc[1]) + f'\n\nDetails are in {LOG_PATH}'))
+    root.report_callback_exception = lambda *exc: (CRASH.exception('Error in the tool window', *exc),
+                                                    fail('Something went wrong:\n\n' + str(exc[1]) + f'\n\nDetails are in {CRASH.path}'))
 
     missing = missing_dependencies()
     if missing:
@@ -484,6 +490,7 @@ def run_gui(a):
         fail(f'Could not start the local web server: {e}')
         return 1
     ctrl.write_instance()
+    CRASH.start(session=True)
 
     # ---------------------------------------------------------------- look
     style = ttk.Style(root)
@@ -696,6 +703,12 @@ def run_gui(a):
         else:
             messagebox.showinfo(APP_NAME, 'Nothing has been logged yet.', parent=root)
 
+    def open_crash_log():
+        if os.path.isfile(CRASH.path):
+            open_path(CRASH.path)
+        else:
+            messagebox.showinfo(APP_NAME, 'No crashes have been recorded.', parent=root)
+
     def about():
         messagebox.showinfo(f'About {APP_NAME}', f'{APP_NAME} {APP_VERSION}\n\n'
                             'A fan-made viewer and level editor for the Wii game Coraline. It reads your own extracted copy of the disc, '
@@ -715,6 +728,7 @@ def run_gui(a):
     menu.add_checkbutton(label='Open the viewer when the app starts', variable=auto_var,
                          command=lambda: remember(autoOpen=auto_var.get()))
     menu.add_command(label='Open the log', command=open_log)
+    menu.add_command(label='Open the crash log', command=open_crash_log)
     menu.add_command(label=f'About {APP_NAME}', command=about)
     choose_btn.configure(command=choose)
     primary.configure(command=on_primary)
@@ -825,6 +839,7 @@ def run_headless(a):
         return 1
     ctrl = Controller(a.port, video=not a.no_video, cache_override=a.cache, cache_root=load_settings().get('cacheRoot'))
     ctrl.write_instance()
+    CRASH.start()                               # no session file: closing the console window is the normal way out
     job = ctrl.set_game(game, rebuild=a.rebuild)
     print(f'Game:  {game}' + (f'  ({ctrl.title})' if ctrl.title else ''))
     print(f'Cache: {job.cache}')

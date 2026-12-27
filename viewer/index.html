@@ -65,6 +65,10 @@
   #progress .bar { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin-top: 10px; }
   #progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .1s; }
   #empty { top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; color: var(--dim); max-width: 460px; line-height: 1.6; }
+  #crash-notice { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 50; max-width: 460px; padding: 18px 20px; text-align: center;
+            line-height: 1.6; white-space: pre-line; color: var(--dim); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  #crash-notice h2 { color: var(--text); font-weight: 600; font-size: 18px; margin: 0 0 6px; }
+  #crash-notice p { margin: 0 0 12px; }
   #empty h2 { color: var(--text); font-weight: 600; font-size: 18px; margin: 0 0 6px; }
   #timeline { left: 10px; right: 10px; bottom: 52px; display: none; background: rgba(20,22,27,.85); border: 1px solid var(--line);
               border-radius: 8px; padding: 8px 10px; align-items: center; gap: 10px; }
@@ -168,6 +172,7 @@
   </main>
 </div>
 <div id="modal"><div class="box"><div class="pic"><img id="modal-img" alt=""></div><div id="modal-info"></div></div></div>
+<script src="./crash.js"></script>
 <script type="module" src="./app.js"></script>
 </body>
 </html>

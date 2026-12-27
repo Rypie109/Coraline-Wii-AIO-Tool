@@ -1434,6 +1434,7 @@ function setView(which) {
 }
 
 function showError(msg) {
+  if (window.reportViewerError) window.reportViewerError(msg);
   progress(null);
   $('empty').style.display = 'block';
   $('empty').innerHTML = `<h2>Something went wrong</h2>${esc(msg)}`;

@@ -161,7 +161,8 @@ build/venv/Scripts/python -m pip install pyinstaller
 build/venv/Scripts/python build/build_exe.py        # writes build/dist/CoralineWiiAIO.exe
 ```
 
-The viewer window's *More* menu opens the converted files or the log, converts again from scratch,
+The viewer window's *More* menu opens the converted files, the log or the crash log
+(`crash_log.txt`: errors, graphics driver resets and crashed tabs, kept between runs), converts again from scratch,
 deletes the converted files (only what the converters wrote), or moves them to another drive. Command
 line: `CoralineWiiAIO.exe [game folder] [--editor] [--no-video] [--rebuild] [--cache DIR] [--port N]
 [--no-browser] [--headless]`.
