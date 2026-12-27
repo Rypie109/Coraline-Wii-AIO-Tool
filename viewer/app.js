@@ -889,6 +889,14 @@ function exportObject(node) {
   });
 }
 
+// What the game uses some of Coraline's clips for, where the name doesn't say: her jump button plays the ledge
+// moves of her table in player.ddf (ledge_in, ledge_pullup, and ledge_pullup_fail when no ledge is in reach).
+// Shown in the clip list and found by the filter, so searching "jump" finds her jump.
+const CLIP_USE = { pullup_02: 'jump on the spot', pullup_in_01: 'jump to a ledge, part 1', pullup_01: 'jump to a ledge, part 2 (climbs up)',
+  fall_01: 'in the air', landstand_01: 'landing, standing', landwalk_01: 'landing, walking', landrun_01: 'landing, running' };
+const clipUse = (c) => (OUTFITS[S.rec.id] && CLIP_USE[c.name]) || '';
+const clipMatches = (c, q) => !q || `${c.name} ${clipUse(c)}`.toLowerCase().includes(q);
+
 // The panel above a character's clip list
 function exportPanel(shown) {
   const box = el('div', 'export'), t = tickedFor(S.rec);
@@ -1567,11 +1575,11 @@ function renderList() {
       list.appendChild(el('div', 'sect', `${esc(S.rec.id)} — ${S.clips.length} clips`));
       const back = add('← All characters', null, () => { clearScene(); renderList(); $('empty').style.display = 'block'; });
       back.style.color = 'var(--accent)';
-      const shown = S.clips.filter((c) => !q || c.name.toLowerCase().includes(q)), t = tickedFor(S.rec);
+      const shown = S.clips.filter((c) => clipMatches(c, q)), t = tickedFor(S.rec);
       const panel = exportPanel(shown); list.appendChild(panel);
       for (const c of shown) {
         const src = (c.userData && c.userData.source) || '';
-        const it = add(c.name, `${c.duration.toFixed(2)} s${src ? ' · ' + esc(src) : ''}`, () => playClip(c), S.clip === c, 'clip');
+        const it = add(c.name, `${c.duration.toFixed(2)} s${src ? ' · ' + esc(src) : ''}${clipUse(c) ? ' · ' + clipUse(c) : ''}`, () => playClip(c), S.clip === c, 'clip');
         it.dataset.name = c.name;
         const cb = el('input'); cb.type = 'checkbox'; cb.checked = t.has(c.name); cb.title = 'Include in the export';
         cb.onclick = (e) => e.stopPropagation();
